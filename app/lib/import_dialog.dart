@@ -42,6 +42,7 @@ class _ImportDialogState extends State<ImportDialog> {
   final drafts = <Service, String>{};
   Service source = Service.youtube;
   bool loading = false, videoOnly = false;
+  bool firefox = false;
   String? problem;
   MusicLink? get link {
     try {
@@ -62,6 +63,7 @@ class _ImportDialogState extends State<ImportDialog> {
     field.text = drafts[source] ?? '';
     problem = null;
     videoOnly = false;
+    firefox = false;
   });
 
   Future<void> preview() async {
@@ -76,6 +78,7 @@ class _ImportDialogState extends State<ImportDialog> {
       final result = await parsed.resolve(
         fetch: widget.fetch,
         videoOnly: videoOnly,
+        firefox: firefox,
         executable: widget.executable,
       );
       if (!mounted) return;
@@ -86,6 +89,7 @@ class _ImportDialogState extends State<ImportDialog> {
           widget.queue,
           parsed,
           result,
+          firefox: firefox,
           executable: widget.executable,
         ),
       );
@@ -196,6 +200,7 @@ class _ImportDialogState extends State<ImportDialog> {
                   source = link?.service ?? source;
                   drafts[source] = v;
                   videoOnly = false;
+                  firefox = false;
                   problem = null;
                 }),
                 onSubmitted: (_) => preview(),
@@ -230,6 +235,20 @@ class _ImportDialogState extends State<ImportDialog> {
                 )
               else
                 Text(source.info, style: theme.textTheme.bodySmall),
+              if (firefoxSupported &&
+                  link != null &&
+                  source != Service.soundcloud)
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  value: firefox,
+                  onChanged: loading
+                      ? null
+                      : (value) => setState(() => firefox = value),
+                  title: const Text('Использовать Firefox для YouTube'),
+                  subtitle: const Text(
+                    'Только для этого импорта. yt-dlp прочитает cookies последнего активного профиля Firefox. Запросы к YouTube могут выполняться от вашего имени.',
+                  ),
+                ),
               if (problem != null)
                 Padding(
                   padding: const EdgeInsets.only(top: 8),
@@ -297,6 +316,7 @@ class ImportPreview extends StatefulWidget {
   final MusicLink link;
   final LinkedCollection result;
   final String executable;
+  final bool firefox;
   final AudioDownload Function() createDownload;
   const ImportPreview(
     this.queue,
@@ -304,6 +324,7 @@ class ImportPreview extends StatefulWidget {
     this.result, {
     super.key,
     this.executable = 'yt-dlp',
+    this.firefox = false,
     this.createDownload = AudioDownload.new,
   });
   @override
@@ -365,6 +386,7 @@ class _PreviewState extends State<ImportPreview> {
         createDownload: widget.createDownload,
         executable: widget.executable,
       ),
+      firefox: widget.firefox,
     );
     if (choice == null || !mounted) return;
     setState(() {
@@ -395,6 +417,7 @@ class _PreviewState extends State<ImportPreview> {
     widget.queue.enqueueImport(
       '${widget.link.service.tag} · ${name.trim()}',
       entries,
+      firefox: widget.firefox,
     );
     Navigator.pop(context, name.trim());
   }
@@ -406,6 +429,18 @@ class _PreviewState extends State<ImportPreview> {
     final count = candidates.where((i) => !skipped.contains(i)).length;
     final missing = tracks.asMap().keys.where((i) => !available(i)).toList();
     final service = widget.link.service;
+    final covers = [
+      for (final i in tracks.asMap().keys)
+        if (alreadyAdded(i) &&
+            matches[i]!.cover == null &&
+            Artwork.available(widget.link, tracks[i]))
+          ImportEntry(
+            tracks[i],
+            link: widget.link,
+            match: matches[i],
+            coverOnly: true,
+          ),
+    ];
     return Dialog(
       insetPadding: const EdgeInsets.all(10),
       clipBehavior: Clip.antiAlias,
@@ -508,6 +543,23 @@ class _PreviewState extends State<ImportPreview> {
                                     text: missing.map(describe).join('\n'),
                                   ),
                                 ),
+                              ),
+                            if (covers.isNotEmpty)
+                              TextButton.icon(
+                                icon: const Icon(
+                                  Icons.image_outlined,
+                                  size: 16,
+                                ),
+                                label: Text(
+                                  'Догрузить обложки · ${covers.length}',
+                                ),
+                                onPressed: () {
+                                  widget.queue.enqueueImport(
+                                    'Обложки · ${name.trim()}',
+                                    covers,
+                                  );
+                                  Navigator.pop(context, name.trim());
+                                },
                               ),
                             if (single && available(0))
                               TextButton(

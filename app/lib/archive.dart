@@ -553,6 +553,37 @@ class Archive {
     return local[id] ?? remote[id] ?? current;
   }
 
+  // Keep the original audio and its content ID intact. The sidecar uses the
+  // same path as artwork extracted from embedded tags.
+  Future<Song> saveCover(Song song, List<int> bytes) async {
+    final file = File('${song.file!.path}.cover');
+    final tmp = File('${file.path}.part');
+    try {
+      await tmp.writeAsBytes(bytes, flush: true);
+      final current = local[song.id];
+      if (current == null ||
+          current.file?.path != song.file!.path ||
+          current.cover != null ||
+          file.existsSync()) {
+        return current ?? song;
+      }
+      tmp.renameSync(file.path);
+      final updated = Song.parse({
+        ...current.toJson(),
+        'Cover': true,
+      }, current.file);
+      try {
+        await _writeLocalSong(updated);
+      } on FileSystemException {
+        await file.delete();
+        rethrow;
+      }
+      return local[song.id] = updated;
+    } finally {
+      if (await tmp.exists()) await tmp.delete();
+    }
+  }
+
   Future<HttpClientResponse> request(
     String route, {
     Song? upload,
@@ -590,6 +621,20 @@ class Archive {
     return res;
   }
 
+  Future<void> _writeLocalSong(
+    Song song, {
+    LabelKind? changed,
+    bool pending = false,
+    List<String>? additions,
+  }) => _writeTags(File('${dir.path}/${song.id}.json'), {
+    ...song.toJson(),
+    'SourceTagsPending': ?(changed == LabelKind.tag
+        ? additions
+        : _sourceAdds[song.id]),
+    for (final k in LabelKind.values)
+      k.pending: k == changed ? pending : _pending.contains((song.id, k)),
+  });
+
   Future<void> _saveLocalLabels(
     String id,
     LabelKind kind,
@@ -599,18 +644,17 @@ class Archive {
     List<String>? additions,
   }) async {
     final updated = local[id]!.withLabels(kind, names, edited);
-    final sources = kind == LabelKind.tag ? additions : _sourceAdds[id];
-    await _writeTags(File('${dir.path}/$id.json'), {
-      ...updated.toJson(),
-      'SourceTagsPending': ?sources,
-      for (final k in LabelKind.values)
-        k.pending: k == kind ? pending : _pending.contains((id, k)),
-    });
+    await _writeLocalSong(
+      updated,
+      changed: kind,
+      pending: pending,
+      additions: additions,
+    );
     if (kind == LabelKind.tag) {
-      if (sources == null) {
+      if (additions == null) {
         _sourceAdds.remove(id);
       } else {
-        _sourceAdds[id] = sources;
+        _sourceAdds[id] = additions;
       }
     }
     if (pending) {

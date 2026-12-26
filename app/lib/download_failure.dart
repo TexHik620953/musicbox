@@ -4,8 +4,9 @@ import 'package:path_provider/path_provider.dart';
 // Never display or persist raw extractor output: it can contain signed URLs,
 // request headers and paths from the local machine.
 enum DownloadIssue {
-  verification(
-    'YouTube требует входа для проверки «Я не робот». Попробуйте позже или выберите файл.',
+  verification('YouTube требует входа для проверки «Я не робот».', pause: true),
+  browser(
+    'Не удалось прочитать cookies Firefox. Проверьте профиль Firefox и вход в YouTube. Можно повторить без браузера.',
     pause: true,
   ),
   limited('Сервис ограничил частоту запросов. Попробуйте позже.', pause: true),
@@ -33,6 +34,12 @@ enum DownloadIssue {
     }
     if (error.contains('not a bot') && error.contains('sign in')) {
       return verification;
+    }
+    if (error.contains('firefox cookies database') ||
+        error.contains('could not copy firefox') ||
+        error.contains('cookies.sqlite') ||
+        error.contains('database is locked')) {
+      return browser;
     }
     if (error.contains('http error 429') ||
         error.contains('too many requests') ||

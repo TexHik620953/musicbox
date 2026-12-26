@@ -10,6 +10,7 @@ Future<LinkedCollection> _youtubePlaylist(
   Uri url,
   FetchText fetch,
   String executable,
+  bool firefox,
 ) async {
   if (executable.isNotEmpty &&
       (Platform.isLinux || Platform.isWindows || Platform.isAndroid)) {
@@ -21,6 +22,7 @@ Future<LinkedCollection> _youtubePlaylist(
       } else {
         final process = await MediaRuntime.packaged.start(executable, [
           '--ignore-config',
+          ..._youtubeOptions(firefox),
           '--encoding',
           'utf-8',
           '--flat-playlist',
@@ -46,10 +48,17 @@ Future<LinkedCollection> _youtubePlaylist(
               .transform(utf8.decoder)
               .transform(const LineSplitter())
               .toList();
-          final errors = process.stderr.drain<void>();
+          final errors = process.stderr
+              .transform(const Utf8Decoder(allowMalformed: true))
+              .join();
           status = await process.exitCode;
-          await errors;
+          final issue = DownloadIssue.classify(await errors);
           lines = await output;
+          if (status != 0 &&
+              (issue == DownloadIssue.browser ||
+                  issue == DownloadIssue.verification && lines.isEmpty)) {
+            throw DownloadFailure(issue);
+          }
         } finally {
           timeout.cancel();
         }
@@ -68,6 +77,12 @@ Future<LinkedCollection> _youtubePlaylist(
           );
         }
       }
+    } on DownloadFailure catch (e) {
+      if (e.issue == DownloadIssue.browser ||
+          e.issue == DownloadIssue.verification && firefox) {
+        rethrow;
+      }
+      // Try the public page when the browser option is off.
     } on ProcessException {
       // Public playlist metadata is still useful for local library matching.
     } on FormatException {

@@ -4,13 +4,16 @@ import 'dart:io';
 import 'dart:typed_data';
 
 typedef FetchText = Future<String> Function(Uri url);
+typedef FetchBytes = Future<Uint8List> Function(Uri url);
+
+Future<String> publicText(Uri url) async => utf8.decode(await publicBytes(url));
 
 // A separate client keeps the home archive credential out of public requests.
-Future<String> publicText(Uri url) async {
+Future<Uint8List> publicBytes(Uri url) async {
   final http = HttpClient()
     ..userAgent = 'MusicBox/1.0'
     ..connectionTimeout = const Duration(seconds: 8);
-  Future<String> fetch() async {
+  Future<Uint8List> fetch() async {
     var target = url;
     late HttpClientResponse response;
     for (var hop = 0; ; hop++) {
@@ -50,10 +53,10 @@ Future<String> publicText(Uri url) async {
       }
       buffer.add(bytes);
     }
-    return utf8.decode(buffer.takeBytes());
+    return buffer.takeBytes();
   }
 
-  Future<String> withRetry() async {
+  Future<Uint8List> withRetry() async {
     try {
       return await fetch();
     } on SocketException {

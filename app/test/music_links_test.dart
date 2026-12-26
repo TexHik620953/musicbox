@@ -135,6 +135,7 @@ class _Catalog extends Archive {
 
 class _Blocked extends AudioDownload {
   final attempts = <String>[];
+  final firefoxAttempts = <bool>[];
 
   @override
   Future<Song> downloadAudio(
@@ -144,6 +145,7 @@ class _Blocked extends AudioDownload {
     String executable = 'yt-dlp',
   }) async {
     attempts.add(track.title);
+    firefoxAttempts.add(firefox);
     throw DownloadFailure(DownloadIssue.verification);
   }
 }
@@ -175,6 +177,12 @@ void main() {
     );
   });
   test('diagnostics distinguish request limits from per-track failures', () {
+    expect(
+      DownloadIssue.classify(
+        'could not find firefox cookies database in /home/test',
+      ),
+      DownloadIssue.browser,
+    );
     expect(
       DownloadIssue.classify('HTTP Error 429: Too Many Requests'),
       DownloadIssue.limited,
@@ -264,10 +272,12 @@ exit 1
         ),
       );
       expect(find.text('Скачать · 4'), findsOneWidget);
+      expect(find.text('Догрузить обложки · 8'), findsOneWidget);
       expect(find.textContaining('Уже в плейлисте'), findsWidgets);
       await tester.enterText(find.byType(TextField), 'New');
       await tester.pumpAndSettle();
       expect(find.text('Скачать · 12'), findsOneWidget);
+      expect(find.textContaining('Догрузить обложки'), findsNothing);
       await tester.enterText(find.byType(TextField), ' wh40k ');
       await tester.pumpAndSettle();
       expect(find.text('Скачать · 4'), findsOneWidget);
@@ -329,12 +339,69 @@ exit 1
       queue.batches.single.items.first.error,
       DownloadIssue.verification.message,
     );
+    expect(find.text('YouTube просит войти'), findsOneWidget);
+    expect(find.textContaining('ещё 1'), findsOneWidget);
+    await tester.tap(find.text('Повторить с Firefox'));
+    await tester.pumpAndSettle();
+    expect(task.firefoxAttempts, [false, true]);
+    expect(find.text('YouTube просит войти'), findsNothing);
     expect(find.text('Скопировать недостающие · 2'), findsOneWidget);
     await tester.tap(find.byTooltip('Повторить незавершённые'));
     await tester.pumpAndSettle();
-    expect(task.attempts, ['North', 'North']);
+    expect(task.attempts, ['North', 'North', 'North']);
+    expect(task.firefoxAttempts, [false, true, false]);
     expect(archive.additions, ['Birds']);
   });
+  test(
+    'Firefox option reaches only explicitly selected YouTube jobs',
+    () async {
+      final dir = await Directory.systemTemp.createTemp('mb-browser-options');
+      addTearDown(() => dir.delete(recursive: true));
+      final archive = Archive(dir);
+      addTearDown(archive.http.close);
+      final tool = await File('${dir.path}/mock').writeAsString(r'''#!/bin/sh
+printf '%s\n' "$@" > "$0.args"
+case "$*" in
+  *--yes-playlist*) echo '{"id":"2TOW_R44k8Y","title":"North"}' ;;
+  *--skip-download*) ;;
+  *) echo 'test' > track.mp3 ;;
+esac
+''');
+      expect((await Process.run('chmod', ['+x', tool.path])).exitCode, 0);
+      Future<void> check(bool enabled) async {
+        final args = await File('${tool.path}.args').readAsLines();
+        expect(args.contains('--cookies-from-browser'), enabled);
+        if (enabled) {
+          expect(args[args.indexOf('--cookies-from-browser') + 1], 'firefox');
+        }
+        expect(args, isNot(contains('--cookies')));
+      }
+
+      final playlist = MusicLink.parse(listUrl);
+      await playlist.resolve(executable: tool.path);
+      await check(false);
+      final track = (await playlist.resolve(
+        executable: tool.path,
+        firefox: true,
+      )).tracks.single;
+      await check(true);
+      final job = AudioDownload()..firefox = true;
+      for (final service in [Service.youtube, Service.soundcloud]) {
+        await job.search(track, service, executable: tool.path);
+        await check(service == Service.youtube);
+      }
+      await job.downloadAudio(playlist, track, archive, executable: tool.path);
+      await check(true);
+      await job.downloadAudio(
+        MusicLink.parse('https://soundcloud.com/user/music'),
+        track,
+        archive,
+        executable: tool.path,
+      );
+      await check(false);
+    },
+    skip: !Platform.isLinux,
+  );
   test(
     'playlist links keep list, watch links allow single-video opt-out',
     () async {

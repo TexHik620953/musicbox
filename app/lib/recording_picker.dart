@@ -27,8 +27,9 @@ String recordingTime(int seconds) =>
 Future<ImportEntry?> chooseRecording(
   BuildContext context,
   Archive archive,
-  ImportEntry entry,
-) async {
+  ImportEntry entry, {
+  bool firefox = false,
+}) async {
   final track = entry.track;
   final library = {...archive.remote, ...archive.local}.values;
   var query = track.title.toLowerCase();
@@ -57,7 +58,8 @@ Future<ImportEntry?> chooseRecording(
                       leading: Icon(service.icon, color: service.color),
                       title: Text('Найти на ${service.tag}'),
                       onTap: () async {
-                        final job = entry.createDownload();
+                        final job = entry.createDownload()
+                          ..firefox = firefox && service == Service.youtube;
                         late final results = job.search(
                           track,
                           service,
@@ -120,13 +122,7 @@ Future<ImportEntry?> chooseRecording(
     if (file?.path == null) return null;
   }
   return ImportEntry(
-    LinkedTrack(
-      track.title,
-      track.artists,
-      videoId: track.videoId,
-      seconds: track.seconds,
-      recording: choice is Recording ? choice : null,
-    ),
+    track.withRecording(choice is Recording ? choice : null),
     match: choice is Song ? choice : null,
     file: file == null ? null : File(file.path!),
     filename: file?.name,

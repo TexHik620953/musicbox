@@ -77,6 +77,10 @@ void main() {
           '${song.title}: ${item.source} $seconds s, ${song.size} bytes',
         );
         expect(seconds, closeTo(track.seconds!, 8));
+        expect(song.cover, isNotNull, reason: item.coverStatus);
+        stdout.writeln(
+          '${item.coverStatus}: ${await song.cover!.length()} bytes',
+        );
         if (withLyrics) {
           expect(await audioSeconds(song.file!.path), closeTo(seconds, 1));
           final lrc = lyricsFile(song);
@@ -94,6 +98,9 @@ void main() {
       addTearDown(reopened.http.close);
       await reopened.load();
       expect(reopened.local.keys.toSet(), archive.local.keys.toSet());
+      for (final song in reopened.local.values) {
+        expect(await song.cover!.exists(), isTrue);
+      }
       expect(reopened.playlists[playlist], archive.local.keys.toSet());
     },
     timeout: const Timeout(Duration(minutes: 10)),

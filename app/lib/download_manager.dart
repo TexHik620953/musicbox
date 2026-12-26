@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'design.dart';
 import 'downloads.dart';
+import 'music_links.dart';
 import 'recording_picker.dart';
 import 'storage.dart';
 
@@ -65,6 +66,65 @@ class _DownloadManagerState extends State<DownloadManager> {
   DownloadQueue get queue => widget.queue;
   final collapsed = <DownloadBatch>{};
 
+  Future<void> _choose(DownloadBatch batch, DownloadItem item) async {
+    final entry = await chooseRecording(context, queue.archive, item.entry!);
+    if (mounted && entry != null) queue.replaceRecording(batch, item, entry);
+  }
+
+  Future<void> _verification(DownloadBatch batch) async {
+    if (!mounted ||
+        !batch.finished ||
+        batch.verificationItems.isEmpty ||
+        !queue.batches.contains(batch) ||
+        ModalRoute.isCurrentOf(context) != true) {
+      return;
+    }
+    batch.verificationShown = true;
+    final blocked = batch.verificationItems.toList();
+    final first = blocked.first;
+    final action = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        scrollable: true,
+        title: const Text('YouTube просит войти'),
+        content: Text(
+          [
+            '«${first.title}»${blocked.length == 1 ? '' : ' и ещё ${blocked.length - 1}'}',
+            'YouTube просит подтвердить, что вы не робот, но не передал капчу для показа в MusicBox.',
+            if (firefoxSupported)
+              '${first.usedFirefox ? 'Вход через Firefox не помог. Проверьте активный профиль.' : 'Войдите в YouTube в Firefox.'} '
+                  'При повторе с Firefox yt-dlp прочитает cookies последнего активного профиля и обратится к YouTube от вашего имени. Только для этих треков.',
+          ].join('\n\n'),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Позже'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, 'choose'),
+            child: const Text('Выбрать запись'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, 'retry'),
+            child: Text(firefoxSupported ? 'Без Firefox' : 'Повторить'),
+          ),
+          if (firefoxSupported)
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, 'firefox'),
+              child: const Text('Повторить с Firefox'),
+            ),
+        ],
+      ),
+    );
+    if (!mounted || action == null) return;
+    if (action == 'choose') {
+      await _choose(batch, first);
+    } else {
+      queue.retryYouTube(batch, firefox: action == 'firefox');
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -83,6 +143,19 @@ class _DownloadManagerState extends State<DownloadManager> {
               ...queue.batches.reversed.where((b) => b.finished),
             ];
             final current = queue.current;
+            final blocked = batches
+                .where(
+                  (b) =>
+                      b.finished &&
+                      !b.verificationShown &&
+                      b.verificationItems.isNotEmpty,
+                )
+                .firstOrNull;
+            if (blocked != null) {
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                if (!blocked.verificationShown) _verification(blocked);
+              });
+            }
             return Column(
               children: [
                 Padding(
@@ -162,6 +235,7 @@ class _DownloadManagerState extends State<DownloadManager> {
                               if (current.source != null) current.source!,
                               if (current.state == DownloadState.searching ||
                                   current.state == DownloadState.verifying ||
+                                  current.state == DownloadState.cover ||
                                   current.state == DownloadState.lyrics)
                                 current.state.label
                               else if (current.progress != null)
@@ -288,6 +362,12 @@ class _DownloadManagerState extends State<DownloadManager> {
                   batch.playlistError!,
                   style: TextStyle(color: theme.colorScheme.error),
                 ),
+              if (batch.finished && batch.verificationItems.isNotEmpty)
+                TextButton.icon(
+                  onPressed: () => _verification(batch),
+                  icon: const Icon(Icons.person_outline, size: 16),
+                  label: const Text('Проверка YouTube'),
+                ),
               if (batch.importing &&
                   batch.finished &&
                   (errors || batch.cancelled > 0))
@@ -320,20 +400,12 @@ class _DownloadManagerState extends State<DownloadManager> {
   Widget _item(DownloadBatch batch, DownloadItem item, ThemeData theme) {
     final receiving = item.state == DownloadState.receiving;
     final canChoose =
-        item.entry?.link != null && item.retryable && batch.finished;
+        item.entry?.link != null &&
+        item.entry?.coverOnly != true &&
+        item.retryable &&
+        batch.finished;
     return ListTile(
-      onTap: !canChoose
-          ? null
-          : () async {
-              final entry = await chooseRecording(
-                context,
-                queue.archive,
-                item.entry!,
-              );
-              if (mounted && entry != null) {
-                queue.replaceRecording(batch, item, entry);
-              }
-            },
+      onTap: canChoose ? () => _choose(batch, item) : null,
       leading: Icon(
         switch (item.state) {
           DownloadState.cancelled => Icons.block,
@@ -341,6 +413,7 @@ class _DownloadManagerState extends State<DownloadManager> {
           DownloadState.local => Icons.offline_pin_outlined,
           DownloadState.done => Icons.check_circle_outline,
           DownloadState.verifying => Icons.verified_user_outlined,
+          DownloadState.cover => Icons.image_outlined,
           DownloadState.lyrics => Icons.lyrics_outlined,
           DownloadState.searching => Icons.search,
           DownloadState.receiving =>
@@ -366,6 +439,7 @@ class _DownloadManagerState extends State<DownloadManager> {
             'Пауза'
           else
             item.state.label,
+          if (item.coverStatus != null) item.coverStatus!,
           if (item.lyricsStatus != null) item.lyricsStatus!,
           if (receiving && (item.received > 0 || item.total != null))
             _amount(item.received, item.total)

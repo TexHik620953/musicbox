@@ -88,7 +88,12 @@ void main() {
   ImportEntry request(LinkedTrack t) =>
       ImportEntry(t, link: link, playlist: 'D', createDownload: () => task);
   setUp(() async {
-    queue = DownloadQueue(_Library());
+    queue = DownloadQueue(
+      _Library(),
+      artwork: Artwork(
+        image: (_) async => throw const HttpException('offline'),
+      ),
+    );
     task = _Task();
     tracks = (await link.resolve(fetch: (_) async => page)).tracks;
   });
@@ -309,12 +314,21 @@ void main() {
     await tester.enterText(field, spotifyUrl);
     await tester.pumpAndSettle();
     expect(find.textContaining('Поиск аудио'), findsOneWidget);
+    final browser = find.widgetWithText(
+      SwitchListTile,
+      'Использовать Firefox для YouTube',
+    );
+    expect(tester.widget<SwitchListTile>(browser).value, isFalse);
+    await tester.tap(browser);
+    await tester.pumpAndSettle();
+    expect(tester.widget<SwitchListTile>(browser).value, isTrue);
     await tester.tap(find.text('YouTube'));
     await tester.pumpAndSettle();
     expect(tester.widget<TextField>(field).controller!.text, isEmpty);
     await tester.tap(find.text('Spotify'));
     await tester.pumpAndSettle();
     expect(tester.widget<TextField>(field).controller!.text, spotifyUrl);
+    expect(tester.widget<SwitchListTile>(browser).value, isFalse);
     await tester.tap(find.text('Проверить'));
     await tester.pumpAndSettle();
     expect(find.text('Скачать · 2'), findsOneWidget);
@@ -366,7 +380,8 @@ void main() {
       task.blockVideo = false;
       await tester.tap(find.text('Открыть'));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Ich will'));
+      expect(find.text('YouTube просит войти'), findsOneWidget);
+      await tester.tap(find.text('Выбрать запись'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('Найти на YouTube'));
       await tester.pumpAndSettle();

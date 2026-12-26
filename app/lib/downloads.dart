@@ -15,6 +15,7 @@ enum DownloadState {
   searching('Поиск записи'),
   receiving('Загрузка'),
   verifying('Проверка файла'),
+  cover('Загрузка обложки'),
   lyrics('Поиск текста в LRCLIB'),
   done('Скачано'),
   local('На устройстве'),
@@ -36,6 +37,10 @@ class DownloadItem {
   int? total;
   String? error;
   String? lyricsStatus;
+  String? coverStatus;
+  bool _firefox = false;
+  bool needsVerification = false;
+  bool get usedFirefox => _firefox;
   DownloadItem(this.song, bool local)
     : entry = null,
       total = song!.size,
@@ -65,7 +70,11 @@ class DownloadBatch {
   final Peer Function()? _connect;
   final Uri? _server;
   final String? deviceId;
-  final _blocked = <Service, String>{};
+  final _blocked = <Service, FormatException>{};
+  bool verificationShown = false;
+  Iterable<DownloadItem> get verificationItems => items.where(
+    (item) => item.state == DownloadState.failed && item.needsVerification,
+  );
   bool _lyricsOffline = false;
   bool get importing => items.first.entry != null;
   String? playlistError;
@@ -109,12 +118,14 @@ class DownloadQueue extends ChangeNotifier {
   final Archive archive;
   final VoidCallback? onLibraryChanged;
   final FetchText fetchLyrics;
+  final Artwork artwork;
   final void Function(Song, Lyrics)? onLyricsSaved;
   final List<DownloadBatch> batches = [];
   DownloadQueue(
     this.archive, {
     this.onLibraryChanged,
     this.fetchLyrics = publicText,
+    this.artwork = const Artwork(),
     this.onLyricsSaved,
   });
   DownloadItem? current;
@@ -202,13 +213,30 @@ class DownloadQueue extends ChangeNotifier {
     _notify();
   }
 
-  void retry(DownloadBatch batch, [DownloadItem? only]) {
-    if (_disposed || !batch.finished) return;
+  void retry(DownloadBatch batch, [DownloadItem? only]) =>
+      _retry(batch, only == null ? batch.items : [only]);
+
+  void retryYouTube(DownloadBatch batch, {required bool firefox}) =>
+      _retry(batch, batch.verificationItems.toList(), firefox: firefox);
+
+  void _retry(
+    DownloadBatch batch,
+    List<DownloadItem> items, {
+    bool firefox = false,
+  }) {
+    if (_disposed ||
+        !batch.finished ||
+        !batches.contains(batch) ||
+        items.isEmpty) {
+      return;
+    }
     // Keep the currently running batch first when retrying an older one.
     batches.remove(batch);
     batches.add(batch);
-    for (final item in only == null ? batch.items : [only]) {
+    for (final item in items) {
       if (item.retryable) {
+        item._firefox = firefox && firefoxSupported;
+        item.needsVerification = false;
         item.state = DownloadState.queued;
         item.error = null;
         item.received = 0;

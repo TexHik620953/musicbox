@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
+import 'dart:typed_data';
+import 'dart:ui' as ui;
 import 'package:audio_metadata_reader/audio_metadata_reader.dart';
 import 'archive.dart';
 import 'public_api.dart';
@@ -13,22 +15,42 @@ export 'music_source.dart' show Service;
 
 part 'youtube_playlist.dart';
 part 'audio_search.dart';
+part 'artwork.dart';
+
+bool get firefoxSupported => Platform.isLinux || Platform.isWindows;
+
+// The bundled downloader handles the local browser profile itself. Never
+// export a cookie jar, or apply this option to other services.
+List<String> _youtubeOptions(bool firefox) => firefox && firefoxSupported
+    ? const ['--cookies-from-browser', 'firefox']
+    : const [];
 
 class LinkedTrack {
   final String title;
   final List<String> artists;
   final String? videoId;
+  final String? spotifyId;
+  final Uri? spotifyCover;
   final int? seconds;
   final Recording? recording;
   LinkedTrack(
     this.title,
     this.artists, {
     this.videoId,
+    this.spotifyId,
+    this.spotifyCover,
     this.seconds,
     this.recording,
   });
-  LinkedTrack withRecording(Recording value) =>
-      LinkedTrack(title, artists, recording: value, seconds: seconds);
+  LinkedTrack withRecording(Recording? value) => LinkedTrack(
+    title,
+    artists,
+    recording: value,
+    seconds: seconds,
+    videoId: videoId,
+    spotifyId: spotifyId,
+    spotifyCover: spotifyCover,
+  );
 }
 
 String _key(String input) =>
@@ -167,10 +189,11 @@ class MusicLink {
   Future<LinkedCollection> resolve({
     FetchText fetch = publicText,
     bool videoOnly = false,
+    bool firefox = false,
     String executable = 'yt-dlp',
   }) async {
     if (playlist != null && (!videoOnly || audioSource == null)) {
-      return _youtubePlaylist(playlist!, fetch, executable);
+      return _youtubePlaylist(playlist!, fetch, executable, firefox);
     }
     final body = await fetch(metadata);
     const unavailable = FormatException(
@@ -178,6 +201,7 @@ class MusicLink {
     );
     final tracks = <LinkedTrack>[];
     String? name;
+    Uri? albumCover;
     void add(Map item) {
       final title = item['title'];
       if (title is! String || title.trim().isEmpty) {
@@ -194,6 +218,10 @@ class MusicLink {
         LinkedTrack(
           title.trim(),
           artistNames(names),
+          spotifyId: service == Service.spotify ? _spotifyTrackId(item) : null,
+          spotifyCover: service == Service.spotify
+              ? _spotifyImage(item) ?? albumCover
+              : null,
           seconds: duration is num && duration > 0
               ? (duration / 1000).round()
               : null,
@@ -203,21 +231,11 @@ class MusicLink {
 
     switch (service) {
       case Service.spotify:
-        final json = RegExp(
-          r'<script id="__NEXT_DATA__"[^>]*>(.*?)</script>',
-          dotAll: true,
-        ).firstMatch(body)?[1];
-        if (json == null) {
-          throw unavailable;
-        }
-        final entity = jsonDecode(
-          json,
-        )['props']?['pageProps']?['state']?['data']?['entity'];
-        if (entity is! Map) {
-          throw unavailable;
-        }
+        final entity = _spotifyEntity(body);
+        if (entity == null) throw unavailable;
         if (entity['trackList'] is List) {
           name = entity['title'];
+          if (entity['type'] == 'album') albumCover = _spotifyImage(entity);
           (entity['trackList'] as List).whereType<Map>().forEach(add);
         } else if (entity['type'] == 'track') {
           add(entity);
@@ -288,6 +306,7 @@ class MissingDownloader extends FormatException {
 }
 
 class AudioDownload {
+  bool firefox = false;
   final Directory? logDirectory;
   AudioDownload({this.logDirectory});
   Process? _process;
@@ -339,6 +358,7 @@ class AudioDownload {
       } else {
         final proc = await MediaRuntime.packaged.start(executable, [
           '--ignore-config',
+          if (source.host == 'www.youtube.com') ..._youtubeOptions(firefox),
           '--no-playlist',
           '--newline',
           '--progress',

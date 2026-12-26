@@ -10,6 +10,7 @@ class ImportEntry {
   final String? filename;
   final bool forceAudio;
   final bool downloadLyrics;
+  final bool coverOnly;
   final String executable;
   final AudioDownload Function() createDownload;
 
@@ -22,6 +23,7 @@ class ImportEntry {
     this.filename,
     this.forceAudio = false,
     this.downloadLyrics = false,
+    this.coverOnly = false,
     this.executable = 'yt-dlp',
     this.createDownload = AudioDownload.new,
   });
@@ -56,12 +58,19 @@ extension ImportQueue on DownloadQueue {
     retry(batch, batch.items[index]);
   }
 
-  void enqueueImport(String name, List<ImportEntry> entries) {
+  void enqueueImport(
+    String name,
+    List<ImportEntry> entries, {
+    bool firefox = false,
+  }) {
     if (_disposed || entries.isEmpty) return;
     batches.add(
       DownloadBatch._(
         name,
-        entries.map(DownloadItem._import).toList(),
+        [
+          for (final entry in entries)
+            DownloadItem._import(entry).._firefox = firefox && firefoxSupported,
+        ],
         const {},
         null,
         archive.server,
@@ -77,8 +86,20 @@ extension ImportQueue on DownloadQueue {
     ImportEntry request,
   ) async {
     final link = request.link;
-    final track = request.track;
+    var track = request.track;
     final file = request.file;
+    if (request.coverOnly) {
+      final local = archive.local[request.match?.id];
+      if (local == null) {
+        throw const FormatException('Трека больше нет на устройстве');
+      }
+      item.source = link!.service.tag;
+      item.song = await _cover(item, link, track, local);
+      if (item.song!.cover == null) {
+        throw const FormatException('Обложка недоступна');
+      }
+      return;
+    }
     // Another batch may have saved the same track since preview.
     final match =
         item.song ??
@@ -107,7 +128,7 @@ extension ImportQueue on DownloadQueue {
       );
       item.received = song.size ?? 0;
     } else {
-      song = await _external(batch, item, request, link!);
+      (song, track) = await _external(batch, item, request, link!);
     }
     item.song = song;
     item.state = DownloadState.verifying;
@@ -116,6 +137,8 @@ extension ImportQueue on DownloadQueue {
     if (request.playlist != null) {
       await archive.addToPlaylist(request.playlist!, [song]);
     }
+    if (link != null) song = await _cover(item, link, track, song);
+    item.song = song;
     if (!_disposed &&
         request.downloadLyrics &&
         link?.service == Service.spotify) {
@@ -124,6 +147,39 @@ extension ImportQueue on DownloadQueue {
       _notify();
       item.lyricsStatus = await _importLyrics(batch, track, song);
     }
+  }
+
+  Future<Song> _cover(
+    DownloadItem item,
+    MusicLink link,
+    LinkedTrack track,
+    Song song,
+  ) async {
+    if (_disposed ||
+        song.file == null ||
+        song.cover != null ||
+        !Artwork.available(link, track)) {
+      return song;
+    }
+    item.state = DownloadState.cover;
+    speed = 0;
+    _notify();
+    try {
+      final bytes = await artwork
+          .load(link, track)
+          .timeout(const Duration(seconds: 9));
+      if (!_disposed && bytes != null) {
+        song = await archive.saveCover(song, bytes);
+      }
+    } on Exception {
+      // Artwork is optional, including when the library runs out of space.
+    }
+    if (item.entry?.coverOnly != true) {
+      item.coverStatus = song.cover == null
+          ? 'Обложка недоступна'
+          : 'Обложка сохранена';
+    }
+    return song;
   }
 
   // A missing text or an offline lyrics service must never undo an audio import.
@@ -163,7 +219,7 @@ extension ImportQueue on DownloadQueue {
     }
   }
 
-  Future<Song> _external(
+  Future<(Song, LinkedTrack)> _external(
     DownloadBatch batch,
     DownloadItem item,
     ImportEntry request,
@@ -180,13 +236,18 @@ extension ImportQueue on DownloadQueue {
       _check(item);
       final reason = batch._blocked[source];
       if (reason != null) {
+        if (reason is DownloadFailure &&
+            reason.issue == DownloadIssue.verification) {
+          item.needsVerification = true;
+        }
         if (failure == null) {
           item.source = source.tag;
-          failure = FormatException('Отложено: $reason');
+          failure = FormatException('Отложено: ${reason.message}');
         }
         continue;
       }
-      final task = request.createDownload();
+      final task = request.createDownload()
+        ..firefox = source == Service.youtube && item._firefox;
       _disconnect = task.cancel;
       var selected = track;
       item.source = source.tag;
@@ -240,7 +301,7 @@ extension ImportQueue on DownloadQueue {
           executable: request.executable,
         );
         item.received = saved.size ?? item.received;
-        return saved;
+        return (saved, selected);
       } on FormatException catch (e) {
         _check(item);
         if (item.state == DownloadState.verifying) rethrow;
@@ -248,12 +309,16 @@ extension ImportQueue on DownloadQueue {
         if (e is MissingDownloader ||
             e is DownloadFailure && e.issue == DownloadIssue.space) {
           for (final provider in Service.values) {
-            batch._blocked[provider] = e.message;
+            batch._blocked[provider] = e;
           }
           rethrow;
         }
         if (e is DownloadFailure && e.issue.pause) {
-          batch._blocked[source] = e.message;
+          if (source == Service.youtube &&
+              e.issue == DownloadIssue.verification) {
+            item.needsVerification = true;
+          }
+          batch._blocked[source] = e;
         }
       } finally {
         _disconnect = null;

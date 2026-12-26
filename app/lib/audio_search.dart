@@ -140,6 +140,7 @@ Future<List<Recording>> _search(
       try {
         final process = await MediaRuntime.packaged.start(executable, [
           '--ignore-config',
+          if (!sc) ..._youtubeOptions(job.firefox),
           '--encoding',
           'utf-8',
           '--flat-playlist',

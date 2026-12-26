@@ -152,6 +152,7 @@ class _LibraryState extends State<Library> {
 
   void _downloadsFinished() {
     if (!mounted || _quitting) return;
+    deck.refresh(a.local);
     setState(() {});
     if (a.server != null) {
       if (busy) {

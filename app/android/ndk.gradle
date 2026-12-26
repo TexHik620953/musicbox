@@ -1,0 +1,7 @@
+subprojects { module ->
+    module.pluginManager.withPlugin('com.android.library') {
+        module.androidComponents.finalizeDsl { android ->
+            android.ndkVersion = System.getenv('MUSICBOX_NDK_VERSION')
+        }
+    }
+}

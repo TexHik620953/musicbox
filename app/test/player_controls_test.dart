@@ -1,0 +1,187 @@
+import 'dart:io';
+import 'package:flutter/gestures.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:media_kit/media_kit.dart';
+import 'package:musicbox/archive.dart';
+import 'package:musicbox/design.dart';
+import 'package:musicbox/desktop_frame.dart';
+import 'package:musicbox/playback.dart';
+import 'package:musicbox/volume.dart';
+
+class _Engine extends PlatformPlayer {
+  _Engine() : super(configuration: const PlayerConfiguration());
+  final seeks = <Duration>[];
+  @override
+  Future<void> seek(Duration duration) async {
+    seeks.add(duration);
+    state = state.copyWith(position: duration);
+    positionController.add(duration);
+  }
+
+  void duration(Duration value) {
+    state = state.copyWith(duration: value);
+    durationController.add(value);
+  }
+}
+
+class _Deck extends Playback {
+  _Deck(_Engine engine) : player = Player(platformPlayer: engine), super(fail) {
+    current = Song('a' * 64, 'track.opus', 'North', ['Nova']);
+    queue = [current!];
+  }
+  @override
+  final Player player;
+}
+
+void main() {
+  for (final width in [320, 380, 550, 840, 980, 1320]) {
+    testWidgets('bottom player can seek and collapse at width $width', (
+      tester,
+    ) async {
+      tester.view.physicalSize = Size(width.toDouble(), 480);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final engine = _Engine();
+      final deck = _Deck(engine);
+      addTearDown(deck.dispose);
+      addTearDown(engine.dispose);
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: musicTheme(),
+          home: Scaffold(bottomNavigationBar: PlayerBar(deck)),
+        ),
+      );
+      final seek = find.byKey(const ValueKey('seek'));
+      expect(tester.widget<Slider>(seek).onChanged, isNull);
+      engine.duration(const Duration(minutes: 4));
+      await tester.pumpAndSettle();
+      expect(find.text('4:00'), findsOneWidget);
+      expect(tester.getSize(seek).height, greaterThanOrEqualTo(30));
+      await tester.tap(seek);
+      await tester.pumpAndSettle();
+      expect(engine.seeks.single.inMilliseconds, closeTo(120000, 100));
+      expect(find.byType(PlayerSheet), findsNothing);
+      await tester.dragFrom(
+        tester.getCenter(seek),
+        Offset(tester.getSize(seek).width * .25, 0),
+      );
+      await tester.pumpAndSettle();
+      expect(engine.seeks.last.inSeconds, greaterThan(150));
+      expect(find.byType(PlayerSheet), findsNothing);
+      if (width >= 980) {
+        await tester.tap(find.byTooltip('Очередь'));
+      } else {
+        await tester.tap(find.text('North'));
+      }
+      await tester.pumpAndSettle();
+      expect(find.byType(PlayerSheet), findsOneWidget);
+      await tester.tap(find.byTooltip('Свернуть плеер'));
+      await tester.pumpAndSettle();
+      expect(find.byType(PlayerSheet), findsNothing);
+      expect(find.byType(PlayerBar), findsOneWidget);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+  test('volume clamps and restores the level after restarting muted', () async {
+    final root = await Directory.systemTemp.createTemp('mb-volume-');
+    addTearDown(() => root.delete(recursive: true));
+    final file = File('${root.path}/player-volume');
+    final levels = <double>[];
+    PlayerVolume load() =>
+        PlayerVolume(file, (level) async => levels.add(level), fail);
+    final volume = load();
+    expect(volume.level, 100);
+    await volume.set(68);
+    await volume.toggle();
+    volume.dispose();
+    final restored = load();
+    expect(restored.level, 0);
+    await restored.toggle();
+    expect(restored.level, 68);
+    await restored.set(120);
+    await restored.set(-1);
+    expect(levels, [68, 0, 68, 100, 0]);
+    restored.dispose();
+  });
+  testWidgets('slider, wheel and mute share one volume level', (tester) async {
+    final volume = PlayerVolume(null, (level) async {}, fail);
+    addTearDown(volume.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SizedBox(width: 220, child: VolumeControl(volume)),
+        ),
+      ),
+    );
+    await tester.tap(find.byType(Slider));
+    await tester.pumpAndSettle();
+    expect(volume.level, 50);
+    await tester.sendEventToBinding(
+      PointerScrollEvent(
+        position: tester.getCenter(find.byType(Slider)),
+        scrollDelta: const Offset(0, -10),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('55%'), findsOneWidget);
+    await tester.tap(find.byIcon(Icons.volume_up_rounded));
+    await tester.pumpAndSettle();
+    expect(volume.level, 0);
+    await tester.tap(find.byIcon(Icons.volume_off_rounded));
+    await tester.pumpAndSettle();
+    expect(volume.level, 55);
+  });
+
+  testWidgets('compact caption forwards actions to a mock window manager', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(380, 510);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final calls = <String>[];
+    const channel = MethodChannel('window_manager');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    var maximized = false;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      calls.add(call.method);
+      if (call.method == 'isMaximized') return maximized;
+      if (call.method == 'isFullScreen') return false;
+      return true;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    await tester.pumpWidget(
+      MaterialApp(
+        builder: (_, child) => DesktopFrame(child: child!),
+        home: Builder(
+          builder: (ctx) => Text('${MediaQuery.sizeOf(ctx).height}'),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('480.0'), findsOneWidget);
+    final title = find.text('MusicBox');
+    await tester.drag(title, const Offset(60, 0));
+    await tester.dragFrom(const Offset(1, 160), const Offset(55, 0));
+    await tester.tap(find.byIcon(Icons.remove));
+    await tester.tap(find.byIcon(Icons.crop_square_rounded));
+    maximized = true;
+    await tester.tap(title);
+    await tester.pump(const Duration(milliseconds: 90));
+    await tester.tap(title);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byIcon(Icons.close_rounded));
+    expect(
+      calls,
+      containsAllInOrder([
+        'startDragging',
+        'startResizing',
+        'minimize',
+        'maximize',
+        'unmaximize',
+        'close',
+      ]),
+    );
+  });
+}

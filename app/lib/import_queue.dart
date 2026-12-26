@@ -1,0 +1,222 @@
+part of 'downloads.dart';
+
+/// A confirmed choice, independent of the dialog that created it.
+class ImportEntry {
+  final LinkedTrack track;
+  final MusicLink? link;
+  final String? playlist;
+  final Song? match;
+  final File? file;
+  final String? filename;
+  final bool forceAudio;
+  final String executable;
+  final AudioDownload Function() createDownload;
+
+  ImportEntry(
+    this.track, {
+    this.link,
+    this.playlist,
+    this.match,
+    this.file,
+    this.filename,
+    this.forceAudio = false,
+    this.executable = 'yt-dlp',
+    this.createDownload = AudioDownload.new,
+  });
+
+  String get description => [
+    ...track.artists,
+    track.title,
+    if (track.videoId != null)
+      'https://www.youtube.com/watch?v=${track.videoId}'
+    else if (track.recording != null)
+      '${track.recording!.url}'
+    else if (link?.audioSource != null)
+      '${link!.audioSource}',
+  ].join(' — ');
+}
+
+extension ImportQueue on DownloadQueue {
+  void replaceRecording(
+    DownloadBatch batch,
+    DownloadItem item,
+    ImportEntry entry,
+  ) {
+    if (_disposed ||
+        !batch.finished ||
+        !item.retryable ||
+        !batches.contains(batch)) {
+      return;
+    }
+    final index = batch.items.indexOf(item);
+    if (index < 0) return;
+    batch.items[index] = DownloadItem._import(entry);
+    retry(batch, batch.items[index]);
+  }
+
+  void enqueueImport(String name, List<ImportEntry> entries) {
+    if (_disposed || entries.isEmpty) return;
+    batches.add(
+      DownloadBatch._(
+        name,
+        entries.map(DownloadItem._import).toList(),
+        const {},
+        null,
+        archive.server,
+        null,
+      ),
+    );
+    _start();
+  }
+
+  Future<void> _importTrack(
+    DownloadBatch batch,
+    DownloadItem item,
+    ImportEntry request,
+  ) async {
+    final link = request.link;
+    final track = request.track;
+    final file = request.file;
+    // Another batch may have saved the same track since preview.
+    final match =
+        item.song ??
+        request.match ??
+        (file == null && !request.forceAudio && track.recording == null
+            ? matchTracks([track], archive.local.values).single
+            : null);
+    Song song;
+    if (match != null) {
+      final local = archive.local[match.id];
+      item.source = local == null ? 'Домашний архив' : 'На устройстве';
+      if (local == null) {
+        await _transfer(batch, item, match);
+      }
+      song = archive.local[match.id]!;
+    } else if (file != null) {
+      item.source = 'Файл';
+      item.state = DownloadState.verifying;
+      _notify();
+      song = await archive.import(
+        file,
+        request.filename!,
+        title: link == null ? null : track.title,
+        artists: track.artists,
+        source: link?.service,
+      );
+      item.received = song.size ?? 0;
+    } else {
+      song = await _external(batch, item, request, link!);
+    }
+    item.song = song;
+    item.state = DownloadState.verifying;
+    _notify();
+    if (link != null) song = await archive.addSourceTag(song, link.service);
+    if (request.playlist != null) {
+      await archive.addToPlaylist(request.playlist!, [song]);
+    }
+  }
+
+  Future<Song> _external(
+    DownloadBatch batch,
+    DownloadItem item,
+    ImportEntry request,
+    MusicLink link,
+  ) async {
+    final track = request.track;
+    final sources = track.recording != null
+        ? [track.recording!.service]
+        : link.needsRecording
+        ? [Service.soundcloud, Service.youtube]
+        : [link.service];
+    FormatException? failure;
+    for (final source in sources) {
+      _check(item);
+      final reason = batch._blocked[source];
+      if (reason != null) {
+        if (failure == null) {
+          item.source = source.tag;
+          failure = FormatException('Отложено: $reason');
+        }
+        continue;
+      }
+      final task = request.createDownload();
+      _disconnect = task.cancel;
+      var selected = track;
+      item.source = source.tag;
+      item.received = 0;
+      item.total = null;
+      speed = 0;
+      try {
+        if (link.needsRecording && track.recording == null) {
+          item.state = DownloadState.searching;
+          _notify();
+          final results = await task.search(
+            track,
+            source,
+            executable: request.executable,
+          );
+          _check(item);
+          final best = results.where((c) => c.score(track) > 0).firstOrNull;
+          if (best == null) continue;
+          selected = track.withRecording(best);
+        }
+        item.state = DownloadState.receiving;
+        _notify();
+        final timer = Stopwatch()..start();
+        int previous = 0;
+        task.onProgress = (bytes, total) {
+          if (current != item || item.state != DownloadState.receiving) return;
+          final first = item.received == 0 && bytes > 0;
+          item.received = bytes;
+          item.total = total;
+          if (timer.elapsedMilliseconds >= 200) {
+            speed =
+                (bytes - previous).clamp(0, bytes) *
+                1000 ~/
+                timer.elapsedMilliseconds;
+            timer.reset();
+            previous = bytes;
+            _notify();
+          } else if (first) {
+            _notify();
+          }
+        };
+        task.onSaving = () {
+          _check(item);
+          item.state = DownloadState.verifying;
+          _notify();
+        };
+        final saved = await task.downloadAudio(
+          link,
+          selected,
+          archive,
+          executable: request.executable,
+        );
+        item.received = saved.size ?? item.received;
+        return saved;
+      } on FormatException catch (e) {
+        _check(item);
+        if (item.state == DownloadState.verifying) rethrow;
+        failure = e;
+        if (e is MissingDownloader ||
+            e is DownloadFailure && e.issue == DownloadIssue.space) {
+          for (final provider in Service.values) {
+            batch._blocked[provider] = e.message;
+          }
+          rethrow;
+        }
+        if (e is DownloadFailure && e.issue.pause) {
+          batch._blocked[source] = e.message;
+        }
+      } finally {
+        _disconnect = null;
+        task.onProgress = null;
+        task.onSaving = null;
+      }
+    }
+    throw failure ??
+        const FormatException(
+          'Нет точного совпадения. Выберите запись вручную.',
+        );
+  }
+}

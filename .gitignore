@@ -1,0 +1,42 @@
+# Local server configuration, archive and database
+/data/
+/music/
+/config.yaml
+/config.yml
+*.db
+*.db-*
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+
+# Credentials and signing material
+.env
+.env.*
+!.env.example
+server.env
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.keystore
+key.properties
+
+# Local builds, tests and release artifacts
+/musicbox-server
+/musicbox-server.exe
+/dist/
+/build/
+*.test
+*.apk
+*.aab
+*.part
+coverage.out
+
+# Editor and OS files
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+__pycache__/

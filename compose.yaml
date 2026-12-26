@@ -1,0 +1,12 @@
+services:
+  musicbox:
+    build: .
+    user: "${MB_UID:-1000}:${MB_GID:-1000}"
+    network_mode: host
+    restart: unless-stopped
+    environment:
+      MUSICBOX_TOKEN: ${MUSICBOX_TOKEN:-}
+    volumes:
+      - ./config.yaml:/config.yaml:ro
+      - ./data:/archive/data
+      - ./music:/archive/music

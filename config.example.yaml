@@ -1,0 +1,9 @@
+listen: 127.0.0.1:48200
+data: ./data
+library: ./music
+sources: []
+cert: ""
+key: ""
+# HTTPS address used by --qr and optional discovery on your LAN.
+public_url: ""
+discovery: false

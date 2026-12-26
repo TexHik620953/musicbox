@@ -1,0 +1,17 @@
+[Unit]
+Description=MusicBox archive
+After=network.target
+
+[Service]
+User=musicbox
+StateDirectory=musicbox
+WorkingDirectory=/var/lib/musicbox
+EnvironmentFile=-/etc/musicbox/server.env
+ExecStart=/usr/local/bin/musicbox-server --config /etc/musicbox/config.yaml
+Restart=on-failure
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+
+[Install]
+WantedBy=multi-user.target

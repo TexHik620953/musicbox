@@ -14,6 +14,12 @@ class _Engine extends PlatformPlayer {
   _Engine() : super(configuration: const PlayerConfiguration());
   final seeks = <Duration>[];
   @override
+  Future<void> playOrPause() async {
+    state = state.copyWith(playing: !state.playing);
+    playingController.add(state.playing);
+  }
+
+  @override
   Future<void> seek(Duration duration) async {
     seeks.add(duration);
     state = state.copyWith(position: duration);
@@ -36,6 +42,91 @@ class _Deck extends Playback {
 }
 
 void main() {
+  testWidgets('desktop playback keys work in the library and expanded player', (
+    tester,
+  ) async {
+    final engine = _Engine();
+    final deck = _Deck(engine);
+    addTearDown(deck.dispose);
+    addTearDown(engine.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: musicTheme(),
+        home: Scaffold(
+          body: const TextField(),
+          bottomNavigationBar: PlayerBar(deck),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    Future<void> press(LogicalKeyboardKey key) async {
+      await tester.sendKeyEvent(key);
+      await tester.pumpAndSettle();
+    }
+
+    const left = LogicalKeyboardKey.arrowLeft;
+    const right = LogicalKeyboardKey.arrowRight;
+    const up = LogicalKeyboardKey.arrowUp;
+    const down = LogicalKeyboardKey.arrowDown;
+    const space = LogicalKeyboardKey.space;
+    await press(right);
+    expect(engine.seeks, isEmpty);
+    engine.duration(const Duration(seconds: 12));
+    await tester.sendKeyDownEvent(right);
+    await tester.sendKeyRepeatEvent(right);
+    await tester.sendKeyUpEvent(right);
+    await press(right);
+    expect(engine.seeks.map((t) => t.inSeconds), [5, 10, 12]);
+    await press(left);
+    expect(engine.state.position.inSeconds, 7);
+    await press(down);
+    expect(deck.volume.level, 95);
+    await tester.sendKeyDownEvent(space);
+    await tester.sendKeyRepeatEvent(space);
+    await tester.sendKeyUpEvent(space);
+    await tester.pumpAndSettle();
+    expect(engine.state.playing, isTrue);
+
+    await tester.tap(find.text('North'));
+    await tester.pumpAndSettle();
+    await press(space);
+    expect(engine.state.playing, isFalse);
+    await press(up);
+    expect(deck.volume.level, 100);
+    await press(left);
+    expect(engine.state.position.inSeconds, 2);
+    await press(left);
+    expect(engine.state.position, Duration.zero);
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await press(right);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    expect(engine.state.position, Duration.zero);
+
+    await tester.tap(find.text('Текст'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Автопоиск текста'));
+    await tester.pumpAndSettle();
+    expect(find.byType(AlertDialog), findsOneWidget);
+    await press(right);
+    await press(down);
+    expect(engine.state.position, Duration.zero);
+    expect(deck.volume.level, 100);
+    await tester.tap(find.text('Отмена'));
+    await tester.pumpAndSettle();
+    await press(right);
+    expect(engine.state.position.inSeconds, 5);
+    await tester.tap(find.byTooltip('Свернуть плеер'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), 'my song');
+    await press(left);
+    await press(down);
+    await press(space);
+    expect(engine.state.position.inSeconds, 5);
+    expect(deck.volume.level, 100);
+    expect(engine.state.playing, isFalse);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   for (final width in [320, 380, 550, 840, 980, 1320]) {
     testWidgets('bottom player can seek and collapse at width $width', (
       tester,

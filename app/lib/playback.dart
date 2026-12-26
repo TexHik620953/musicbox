@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:media_kit/media_kit.dart';
 import 'archive.dart';
 import 'design.dart';
@@ -340,6 +341,85 @@ class Cover extends StatelessWidget {
 String clock(Duration d) =>
     '${d.inMinutes}:${(d.inSeconds % 60).toString().padLeft(2, '0')}';
 
+// The bar and the sheet belong to different routes. Only the foreground
+// route handles playback keys, before a focused slider or button consumes them.
+class _PlayerKeys extends StatefulWidget {
+  final Playback deck;
+  final Widget child;
+  const _PlayerKeys(this.deck, {required this.child});
+
+  @override
+  State<_PlayerKeys> createState() => _PlayerKeysState();
+}
+
+class _PlayerKeysState extends State<_PlayerKeys> {
+  String? _seekSong;
+  Duration? _seekTarget;
+
+  @override
+  void initState() {
+    super.initState();
+    if (Platform.isLinux || Platform.isWindows) {
+      FocusManager.instance.addEarlyKeyEventHandler(_handle);
+    }
+  }
+
+  @override
+  void dispose() {
+    FocusManager.instance.removeEarlyKeyEventHandler(_handle);
+    super.dispose();
+  }
+
+  KeyEventResult _handle(KeyEvent event) {
+    final deck = widget.deck;
+    final keyboard = HardwareKeyboard.instance;
+    if (event is KeyUpEvent ||
+        deck.current == null ||
+        keyboard.isAltPressed ||
+        keyboard.isControlPressed ||
+        keyboard.isMetaPressed ||
+        keyboard.isShiftPressed ||
+        ModalRoute.of(context)?.isCurrent != true ||
+        FocusManager.instance.primaryFocus?.context
+                ?.findAncestorWidgetOfExactType<EditableText>() !=
+            null) {
+      return KeyEventResult.ignored;
+    }
+    final key = event.logicalKey;
+    switch (key) {
+      case LogicalKeyboardKey.space:
+        if (event is KeyDownEvent) unawaited(deck.toggle());
+      case LogicalKeyboardKey.arrowUp:
+      case LogicalKeyboardKey.arrowDown:
+        final delta = key == LogicalKeyboardKey.arrowUp ? 5 : -5;
+        unawaited(deck.volume.set(deck.volume.level + delta));
+      case LogicalKeyboardKey.arrowLeft:
+      case LogicalKeyboardKey.arrowRight:
+        final state = deck.player.state;
+        if (state.duration <= Duration.zero) return KeyEventResult.handled;
+        // Native position events can arrive more slowly than keyboard repeats.
+        final from = event is KeyRepeatEvent && _seekSong == deck.current!.id
+            ? _seekTarget ?? state.position
+            : state.position;
+        final delta = key == LogicalKeyboardKey.arrowRight ? 5 : -5;
+        final target = from + Duration(seconds: delta);
+        _seekSong = deck.current!.id;
+        _seekTarget = target < Duration.zero
+            ? Duration.zero
+            : target > state.duration
+            ? state.duration
+            : target;
+        if (_seekTarget != from) unawaited(deck.player.seek(_seekTarget!));
+      default:
+        return KeyEventResult.ignored;
+    }
+    return KeyEventResult.handled;
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.child;
+}
+
 class PlayerBar extends StatelessWidget {
   final Playback deck;
   final VoidCallback? onLyrics;
@@ -361,7 +441,9 @@ class PlayerBar extends StatelessWidget {
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => _PlayerKeys(deck, child: _bar(context));
+
+  Widget _bar(BuildContext context) {
     final song = deck.current!, p = deck.player;
     final lyricsButton = IconButton(
       tooltip: onLyrics == null
@@ -610,7 +692,10 @@ class PlayerSheet extends StatelessWidget {
   final int initialTab;
   const PlayerSheet(this.deck, {super.key, this.initialTab = 0});
   @override
-  Widget build(BuildContext context) => DefaultTabController(
+  Widget build(BuildContext context) =>
+      _PlayerKeys(deck, child: _sheet(context));
+
+  Widget _sheet(BuildContext context) => DefaultTabController(
     length: 3,
     initialIndex: initialTab,
     child: SafeArea(

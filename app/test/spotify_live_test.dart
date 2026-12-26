@@ -2,6 +2,7 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:musicbox/archive.dart';
 import 'package:musicbox/downloads.dart';
+import 'package:musicbox/lyrics.dart';
 import 'package:musicbox/music_links.dart';
 import 'bundle.dart';
 
@@ -26,6 +27,8 @@ void main() {
       addTearDown(queue.dispose);
       final tool = bundle.tool('yt-dlp');
       final playlist = result.name ?? Archive.favorites;
+      final withLyrics =
+          Platform.environment['MUSICBOX_SPOTIFY_TEST_LYRICS'] == '1';
       var sawProgress = false;
       queue.addListener(() {
         if (queue.current?.state == DownloadState.receiving &&
@@ -39,6 +42,7 @@ void main() {
             track,
             link: link,
             playlist: playlist,
+            downloadLyrics: withLyrics,
             executable: tool,
             createDownload: () => AudioDownload(logDirectory: dir),
           ),
@@ -73,6 +77,16 @@ void main() {
           '${song.title}: ${item.source} $seconds s, ${song.size} bytes',
         );
         expect(seconds, closeTo(track.seconds!, 8));
+        if (withLyrics) {
+          expect(await audioSeconds(song.file!.path), closeTo(seconds, 1));
+          final lrc = lyricsFile(song);
+          expect(await lrc.exists(), isTrue, reason: item.lyricsStatus);
+          final parsed = Lyrics.parse(await lrc.readAsString());
+          expect(parsed.times, isNotEmpty);
+          stdout.writeln(
+            '${item.lyricsStatus}: ${parsed.times.length} timestamps',
+          );
+        }
       }
       expect(batch.items.first.error, isNull);
       expect(sawProgress, isTrue);

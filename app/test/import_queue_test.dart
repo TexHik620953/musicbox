@@ -9,7 +9,10 @@ import 'package:musicbox/download_failure.dart';
 import 'package:musicbox/download_manager.dart';
 import 'package:musicbox/downloads.dart';
 import 'package:musicbox/import_dialog.dart';
+import 'package:musicbox/lyrics.dart';
 import 'package:musicbox/music_links.dart';
+import 'package:musicbox/playback.dart';
+import 'bundle.dart';
 
 const spotifyUrl =
     'https://open.spotify.com/playlist/5bvtjp7cDcIi4hVXXMyoAW?si=657e6f22a2684acd';
@@ -120,6 +123,96 @@ void main() {
   });
 
   test(
+    'Spotify imports opt into timed lyrics, keep manual edits and survive an offline provider',
+    () async {
+      final root = await Directory.systemTemp.createTemp('mb-import-lyrics');
+      addTearDown(() => root.delete(recursive: true));
+      final archive = Archive(await root.createTemp('library'));
+      addTearDown(archive.http.close);
+      final audio = File('${root.path}/sample.m4a');
+      final generated = await Process.run(bundle.tool('ffmpeg'), [
+        '-loglevel',
+        'error',
+        '-f',
+        'lavfi',
+        '-i',
+        'sine=duration=4',
+        audio.path,
+      ]);
+      expect(generated.exitCode, 0, reason: generated.stderr.toString());
+      // Broken trailing metadata must not discard the valid movie duration.
+      await audio.writeAsBytes([
+        0,
+        0,
+        0,
+        4,
+        117,
+        100,
+        116,
+        97,
+      ], mode: FileMode.append);
+      expect(await audioSeconds(audio.path), 4);
+      final deck = Playback(fail);
+      addTearDown(deck.dispose);
+      int calls = 0;
+      final transfers = DownloadQueue(
+        archive,
+        onLyricsSaved: deck.showSavedLyrics,
+        fetchLyrics: (url) async {
+          calls++;
+          expect(url.host, 'lrclib.net');
+          expect(url.queryParameters, {
+            'track_name': 'Happy Nation',
+            'artist_name': 'Ace of Base',
+          });
+          if (calls == 2) throw const SocketException('offline');
+          return '''[
+            {"trackName":"Happy Nation","artistName":"Ace of Base","duration":255,"syncedLyrics":"[00:00]Wrong duration"},
+            {"trackName":"Happy Nation","artistName":"Ace of Base","duration":4,"syncedLyrics":"[00:01]Test"}
+          ]''';
+        },
+      );
+      addTearDown(transfers.dispose);
+      Future<DownloadItem> runImport({bool lyrics = true}) async {
+        transfers.enqueueImport('Spotify', [
+          ImportEntry(
+            tracks.first,
+            link: link,
+            playlist: 'D',
+            file: audio,
+            filename: 'sample.m4a',
+            downloadLyrics: lyrics,
+          ),
+        ]);
+        await transfers.idle;
+        final item = transfers.batches.last.items.single;
+        expect(item.ready, isTrue, reason: item.error);
+        return item;
+      }
+
+      final original = await runImport(lyrics: false);
+      expect(calls, 0);
+      final song = original.song!;
+      deck.current = song;
+      final file = lyricsFile(song);
+      expect(await file.exists(), isFalse);
+      expect((await runImport()).lyricsStatus, contains('LRCLIB'));
+      expect(await file.readAsString(), '[00:01]Test');
+      expect(deck.lyrics!.at(const Duration(seconds: 1)), 'Test');
+      expect(deck.autoLyrics, isFalse);
+      await deck.saveLyrics(song, '[00:01]Manual');
+      await runImport();
+      expect(await file.readAsString(), '[00:01]Manual');
+      expect(calls, 1);
+      await file.delete();
+      expect((await runImport()).lyricsStatus, 'LRCLIB недоступен');
+      expect(await file.exists(), isFalse);
+      expect(archive.playlists['D'], {song.id});
+    },
+    skip: Platform.environment['MUSICBOX_NATIVE_TEST'] != '1',
+  );
+
+  test(
     'device files and manual replacements share storage and the import queue',
     () async {
       final dir = await Directory.systemTemp.createTemp('mb-import-');
@@ -225,6 +318,12 @@ void main() {
     await tester.tap(find.text('Проверить'));
     await tester.pumpAndSettle();
     expect(find.text('Скачать · 2'), findsOneWidget);
+    final lyrics = find.byType(CheckboxListTile);
+    expect(tester.widget<CheckboxListTile>(lyrics).value, isFalse);
+    await tester.ensureVisible(lyrics);
+    await tester.tap(lyrics);
+    await tester.pumpAndSettle();
+    expect(tester.widget<CheckboxListTile>(lyrics).value, isTrue);
   });
 
   testWidgets(

@@ -411,7 +411,7 @@ class AudioDownload {
       final file = files.single as File;
       final expected = track.recording?.seconds;
       if (expected != null) {
-        final actual = await _audioSeconds(file.path);
+        final actual = await audioSeconds(file.path);
         if (actual != null && (actual - expected).abs() > 8) {
           throw const FormatException(
             'Длительность записи отличается от заявленной. Выберите другую версию.',
@@ -461,9 +461,27 @@ class AudioDownload {
 }
 
 // Keep the extractor process and its callbacks out of the isolate closure.
-Future<int?> _audioSeconds(String path) => Isolate.run(() {
+Future<int?> audioSeconds(String path) => Isolate.run(() {
   try {
-    return readMetadata(File(path), getImage: false).duration?.inSeconds;
+    final file = File(path);
+    if (path.toLowerCase().endsWith('.m4a')) {
+      final input = file.openSync();
+      try {
+        if (MP4Parser.canUserParser(input)) {
+          final parser = MP4Parser();
+          try {
+            parser.parse(input);
+          } catch (_) {
+            // Some M4A tags fail after the movie header was read. Its
+            // duration is still usable for matching recordings and lyrics.
+          }
+          return parser.tags.duration?.inSeconds;
+        }
+      } finally {
+        input.closeSync();
+      }
+    }
+    return readMetadata(file, getImage: false).duration?.inSeconds;
   } catch (_) {
     return null;
   }

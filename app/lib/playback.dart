@@ -74,23 +74,25 @@ class Playback extends ChangeNotifier {
       }
       _checked = song.id;
       try {
-        if (await _lrc(song).exists() ||
+        if (await lyricsFile(song).exists() ||
             _disposed ||
             !autoLyrics ||
             current?.id != song.id) {
           return;
         }
         final title = lyricTitle(song);
-        final hits = await findLyrics(title, artist, duration, fetch: fetch);
-        final best = hits
-            .where((hit) => hit.matches(title, artist, duration))
-            .firstOrNull;
-        if (best != null &&
+        final text = await matchingLyrics(
+          title,
+          artist,
+          duration,
+          fetch: fetch,
+        );
+        if (text != null &&
             !_disposed &&
             autoLyrics &&
             current?.id == song.id &&
             lyrics == null) {
-          await saveLyrics(song, best.lrc, automatic: true);
+          await saveLyrics(song, text, automatic: true);
         }
       } on Exception {
         // Offline playback stays silent; manual search shows network errors.
@@ -103,7 +105,6 @@ class Playback extends ChangeNotifier {
   final _byUri = <String, Song>{};
   final _subscriptions = <StreamSubscription<dynamic>>[];
   bool _disposed = false;
-  File _lrc(Song s) => File('${s.file!.parent.path}/${s.id}.lrc');
   void _update() {
     if (!_disposed) {
       notifyListeners();
@@ -206,13 +207,10 @@ class Playback extends ChangeNotifier {
     _scheduleLyrics();
     _update();
     try {
-      final file = _lrc(song);
+      final file = lyricsFile(song);
       if (await file.exists()) {
         final parsed = Lyrics.parse(await file.readAsString());
-        if (current?.id == song.id && lyrics == null) {
-          lyrics = parsed;
-          _update();
-        }
+        showSavedLyrics(song, parsed);
       }
     } catch (e) {
       if (!_disposed) {
@@ -221,33 +219,31 @@ class Playback extends ChangeNotifier {
     }
   }
 
+  void showSavedLyrics(Song song, Lyrics parsed) {
+    if (_disposed || current?.id != song.id || lyrics != null) return;
+    lyrics = parsed;
+    _update();
+  }
+
   Future<void> saveLyrics(
     Song song,
     String text, {
     bool automatic = false,
   }) async {
-    final parsed = Lyrics.parse(text);
-    final file = _lrc(song);
-    final temp = File('${file.path}.${automatic ? 'auto' : 'manual'}.part');
-    try {
-      await temp.writeAsString(text, flush: true);
-      if (automatic &&
-          (await file.exists() ||
-              _disposed ||
-              !autoLyrics ||
-              current?.id != song.id ||
-              lyrics != null)) {
-        return;
-      }
-      await temp.rename(file.path);
-      if (current?.id == song.id) {
-        lyrics = parsed;
-        _update();
-      }
-    } finally {
-      if (await temp.exists()) {
-        await temp.delete();
-      }
+    final parsed = await storeLyrics(
+      song,
+      text,
+      ifMissing: automatic
+          ? () =>
+                !_disposed &&
+                autoLyrics &&
+                current?.id == song.id &&
+                lyrics == null
+          : null,
+    );
+    if (parsed != null && current?.id == song.id) {
+      lyrics = parsed;
+      _update();
     }
   }
 

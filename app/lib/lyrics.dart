@@ -1,4 +1,6 @@
 import 'dart:convert';
+import 'dart:io';
+import 'archive.dart';
 import 'public_api.dart';
 
 class LyricMatch {
@@ -56,6 +58,43 @@ Future<List<LyricMatch>> findLyrics(
     ),
   );
   return options;
+}
+
+Future<String?> matchingLyrics(
+  String title,
+  String artist,
+  Duration duration, {
+  required FetchText fetch,
+}) async {
+  final hits = await findLyrics(title, artist, duration, fetch: fetch);
+  return hits
+      .where((hit) => hit.matches(title, artist, duration))
+      .firstOrNull
+      ?.lrc;
+}
+
+File lyricsFile(Song song) => File('${song.file!.parent.path}/${song.id}.lrc');
+
+int _writeId = 0;
+
+// Playback, import and a manual edit can finish in any order. Only a manual
+// edit may replace an existing file. Keep the final check and rename together.
+Future<Lyrics?> storeLyrics(
+  Song song,
+  String text, {
+  bool Function()? ifMissing,
+}) async {
+  final parsed = Lyrics.parse(text);
+  final file = lyricsFile(song);
+  final temp = File('${file.path}.${_writeId++}.part');
+  try {
+    await temp.writeAsString(text, flush: true);
+    if (ifMissing != null && (!ifMissing() || file.existsSync())) return null;
+    temp.renameSync(file.path);
+    return parsed;
+  } finally {
+    if (await temp.exists()) await temp.delete();
+  }
 }
 
 class Lyrics {

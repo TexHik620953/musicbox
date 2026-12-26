@@ -94,7 +94,11 @@ class _LibraryState extends State<Library> {
   Archive get a => widget.archive;
   late final deck = widget.createPlayback(error, volumeFile: widget.volumeFile);
   late final hub = DeviceHub(a, (device) => approveDevice(context, device));
-  late final downloads = DownloadQueue(a, onLibraryChanged: _downloadsFinished);
+  late final downloads = DownloadQueue(
+    a,
+    onLibraryChanged: _downloadsFinished,
+    onLyricsSaved: deck.showSavedLyrics,
+  );
   late bool _lyricsVisible = widget.storage?.lyricsPanelVisible ?? false;
 
   void _toggleLyrics() {

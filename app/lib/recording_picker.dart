@@ -131,6 +131,7 @@ Future<ImportEntry?> chooseRecording(
     file: file == null ? null : File(file.path!),
     filename: file?.name,
     forceAudio: choice == 'reset',
+    downloadLyrics: entry.downloadLyrics,
     link: entry.link,
     playlist: entry.playlist,
     createDownload: entry.createDownload,

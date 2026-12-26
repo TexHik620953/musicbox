@@ -9,6 +9,7 @@ class ImportEntry {
   final File? file;
   final String? filename;
   final bool forceAudio;
+  final bool downloadLyrics;
   final String executable;
   final AudioDownload Function() createDownload;
 
@@ -20,6 +21,7 @@ class ImportEntry {
     this.file,
     this.filename,
     this.forceAudio = false,
+    this.downloadLyrics = false,
     this.executable = 'yt-dlp',
     this.createDownload = AudioDownload.new,
   });
@@ -113,6 +115,51 @@ extension ImportQueue on DownloadQueue {
     if (link != null) song = await archive.addSourceTag(song, link.service);
     if (request.playlist != null) {
       await archive.addToPlaylist(request.playlist!, [song]);
+    }
+    if (!_disposed &&
+        request.downloadLyrics &&
+        link?.service == Service.spotify) {
+      item.state = DownloadState.lyrics;
+      speed = 0;
+      _notify();
+      item.lyricsStatus = await _importLyrics(batch, track, song);
+    }
+  }
+
+  // A missing text or an offline lyrics service must never undo an audio import.
+  Future<String> _importLyrics(
+    DownloadBatch batch,
+    LinkedTrack track,
+    Song song,
+  ) async {
+    const missing = 'Нет подходящего текста';
+    const offline = 'LRCLIB недоступен';
+    final artist = track.artists.firstOrNull;
+    if (song.file == null || artist == null || artist.isEmpty) return missing;
+    try {
+      if (await lyricsFile(song).exists()) return 'Текст уже есть';
+      if (batch._lyricsOffline) return offline;
+      final seconds = await audioSeconds(song.file!.path);
+      if (_disposed || seconds == null || seconds <= 0) return missing;
+      // A selected alternative can have a different timeline to Spotify.
+      final text = await matchingLyrics(
+        track.title,
+        artist,
+        Duration(seconds: seconds),
+        fetch: fetchLyrics,
+      ).timeout(const Duration(seconds: 6));
+      if (text == null || _disposed) return missing;
+      final parsed = await storeLyrics(song, text, ifMissing: () => !_disposed);
+      if (parsed == null) return 'Текст уже есть';
+      if (!_disposed) onLyricsSaved?.call(song, parsed);
+      return 'Текст сохранён · LRCLIB';
+    } on FileSystemException {
+      return 'Не удалось сохранить текст';
+    } on FormatException {
+      return missing;
+    } on Exception {
+      batch._lyricsOffline = true;
+      return offline;
     }
   }
 

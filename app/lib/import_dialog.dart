@@ -319,6 +319,7 @@ class _PreviewState extends State<ImportPreview> {
   final skipped = <int>{};
   late String name = widget.result.name ?? Archive.favorites;
   bool autoSearch = true;
+  bool downloadLyrics = false;
   bool get catalog => widget.link.needsRecording;
   bool get single =>
       tracks.length == 1 && !catalog && tracks.first.videoId == null;
@@ -383,6 +384,7 @@ class _PreviewState extends State<ImportPreview> {
             playlist: name.trim(),
             match: force ? null : matches[i],
             forceAudio: force || choices[i]?.forceAudio == true,
+            downloadLyrics: downloadLyrics,
             file: force ? null : choices[i]?.file,
             filename: choices[i]?.filename,
             createDownload: widget.createDownload,
@@ -459,6 +461,19 @@ class _PreviewState extends State<ImportPreview> {
                             ),
                             value: autoSearch,
                             onChanged: (v) => setState(() => autoSearch = v),
+                          ),
+                        if (service == Service.spotify)
+                          CheckboxListTile(
+                            contentPadding: EdgeInsets.zero,
+                            title: const Text(
+                              'Скачать тексты вместе с музыкой',
+                            ),
+                            subtitle: const Text(
+                              'Для поиска текста с таймкодами MusicBox отправит в LRCLIB название и первого исполнителя. Сохранённые тексты останутся на месте.',
+                            ),
+                            value: downloadLyrics,
+                            onChanged: (v) =>
+                                setState(() => downloadLyrics = v ?? false),
                           ),
                         Text(
                           'Нажмите на трек для выбора записи или файла. Загружайте только разрешённое аудио.',

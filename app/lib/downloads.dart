@@ -4,7 +4,9 @@ import 'package:flutter/foundation.dart';
 import 'archive.dart';
 import 'peer.dart';
 import 'download_failure.dart';
+import 'lyrics.dart';
 import 'music_links.dart';
+import 'public_api.dart';
 
 part 'import_queue.dart';
 
@@ -13,6 +15,7 @@ enum DownloadState {
   searching('Поиск записи'),
   receiving('Загрузка'),
   verifying('Проверка файла'),
+  lyrics('Поиск текста в LRCLIB'),
   done('Скачано'),
   local('На устройстве'),
   cancelled('Отменено'),
@@ -32,6 +35,7 @@ class DownloadItem {
   int received = 0;
   int? total;
   String? error;
+  String? lyricsStatus;
   DownloadItem(this.song, bool local)
     : entry = null,
       total = song!.size,
@@ -62,6 +66,7 @@ class DownloadBatch {
   final Uri? _server;
   final String? deviceId;
   final _blocked = <Service, String>{};
+  bool _lyricsOffline = false;
   bool get importing => items.first.entry != null;
   String? playlistError;
   bool finished = false;
@@ -103,8 +108,15 @@ class DownloadBatch {
 class DownloadQueue extends ChangeNotifier {
   final Archive archive;
   final VoidCallback? onLibraryChanged;
+  final FetchText fetchLyrics;
+  final void Function(Song, Lyrics)? onLyricsSaved;
   final List<DownloadBatch> batches = [];
-  DownloadQueue(this.archive, {this.onLibraryChanged});
+  DownloadQueue(
+    this.archive, {
+    this.onLibraryChanged,
+    this.fetchLyrics = publicText,
+    this.onLyricsSaved,
+  });
   DownloadItem? current;
   int speed = 0;
   bool _running = false, _disposed = false;
@@ -204,6 +216,7 @@ class DownloadQueue extends ChangeNotifier {
     }
     batch.finished = false;
     batch._blocked.clear();
+    batch._lyricsOffline = false;
     batch.playlistError = null;
     batch._cursor = 0;
     _start();

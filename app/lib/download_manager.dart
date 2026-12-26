@@ -160,10 +160,10 @@ class _DownloadManagerState extends State<DownloadManager> {
                           Text(
                             [
                               if (current.source != null) current.source!,
-                              if (current.state == DownloadState.searching)
-                                'Поиск записи'
-                              else if (current.state == DownloadState.verifying)
-                                'Проверка файла'
+                              if (current.state == DownloadState.searching ||
+                                  current.state == DownloadState.verifying ||
+                                  current.state == DownloadState.lyrics)
+                                current.state.label
                               else if (current.progress != null)
                                 '${(current.progress! * 100).floor()}%',
                               if (current.total != null || current.received > 0)
@@ -341,6 +341,7 @@ class _DownloadManagerState extends State<DownloadManager> {
           DownloadState.local => Icons.offline_pin_outlined,
           DownloadState.done => Icons.check_circle_outline,
           DownloadState.verifying => Icons.verified_user_outlined,
+          DownloadState.lyrics => Icons.lyrics_outlined,
           DownloadState.searching => Icons.search,
           DownloadState.receiving =>
             queue.paused && !queue.pauseAfterTrack
@@ -365,6 +366,7 @@ class _DownloadManagerState extends State<DownloadManager> {
             'Пауза'
           else
             item.state.label,
+          if (item.lyricsStatus != null) item.lyricsStatus!,
           if (receiving && (item.received > 0 || item.total != null))
             _amount(item.received, item.total)
           else if ((item.total ?? 0) > 0)

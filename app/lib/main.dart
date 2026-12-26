@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 import 'archive.dart';
 import 'library_widgets.dart';
+import 'lyrics.dart';
 import 'playback.dart';
 import 'sharing.dart';
 import 'android_services.dart';
@@ -136,6 +137,7 @@ class _LibraryState extends State<Library> {
   bool _syncPending = false,
       _downloading = false,
       _moving = false,
+      _deleting = false,
       _quitting = false;
   int _localCount = 0;
 
@@ -192,6 +194,8 @@ class _LibraryState extends State<Library> {
 
   void trackAction(Song song, String action) {
     switch (action) {
+      case 'delete':
+        run(() => deleteTrack(song));
       case 'tags':
         run(() => editTags(song));
       case 'edit':
@@ -204,6 +208,80 @@ class _LibraryState extends State<Library> {
         navigate(LibraryView.albums, song.album);
       default:
         navigate(LibraryView.artists, action.substring(7));
+    }
+  }
+
+  Future<void> deleteTrack(Song song) async {
+    final files = [
+      'аудио',
+      if (song.video != null) 'видео',
+      if (song.cover != null) 'обложка',
+      if (lyricsFile(song).existsSync()) 'текст песни',
+      'данные трека',
+    ];
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        scrollable: true,
+        title: const Text('Удалить трек с устройства?'),
+        content: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              [if (song.artist.isNotEmpty) song.artist, song.title].join(' — '),
+              style: Theme.of(ctx).textTheme.titleMedium,
+            ),
+            const SizedBox(height: 12),
+            Text(
+              'Будут удалены: ${files.join(', ')}. Отменить удаление нельзя.',
+            ),
+            if (a.playlists.values.any((ids) => ids.contains(song.id)))
+              const Text(
+                'Трек также исчезнет из локальных плейлистов и избранного.',
+              ),
+            const SizedBox(height: 12),
+            Text(
+              a.remote.containsKey(song.id)
+                  ? 'В домашнем архиве трек сохранится. Его можно будет скачать снова.'
+                  : 'Исходный файл и копии на других устройствах сохранятся.',
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Отмена'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: Theme.of(ctx).colorScheme.error,
+              foregroundColor: Theme.of(ctx).colorScheme.onError,
+            ),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Удалить'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted || _quitting) return;
+    if (downloads.active) {
+      throw const FormatException('Дождитесь завершения загрузок.');
+    }
+    setState(() => _deleting = true);
+    try {
+      await deck.removeFromQueue(song.id);
+      await a.deleteLocal(song);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Трек удалён с устройства')),
+        );
+      }
+    } on FileSystemException {
+      throw const FormatException(
+        'Не удалось завершить удаление. Проверьте доступ к папке библиотеки.',
+      );
+    } finally {
+      _deleting = false;
     }
   }
 
@@ -401,6 +479,10 @@ class _LibraryState extends State<Library> {
   }
 
   Future<bool> _prepareExit() async {
+    if (_deleting) {
+      error('Дождитесь завершения удаления трека.');
+      return false;
+    }
     if (_moving) {
       error('Завершите или отмените перенос библиотеки перед выходом.');
       return false;
@@ -509,7 +591,7 @@ class _LibraryState extends State<Library> {
       builder: (_) => StorageSettings(
         widget.storage,
         a,
-        deck.stopForMove,
+        deck.clearQueue,
         onMoving: (moving) => _moving = moving,
       ),
     );
@@ -1018,7 +1100,9 @@ class _LibraryState extends State<Library> {
                       onTag: (tag) => navigate(LibraryView.tags, tag),
                       onAction: (action) => trackAction(s, action),
                       onFavorite: () => run(() => toggle(Archive.favorites, s)),
-                      onTap: here
+                      onTap: _deleting
+                          ? () {}
+                          : here
                           ? () => deck.start(s, songs)
                           : () {
                               downloads.enqueue(s.title, TransferCatalog([s]));

@@ -454,6 +454,16 @@ class TrackRow extends StatelessWidget {
                     value: 'album',
                     child: Text('Открыть альбом'),
                   ),
+                if (local)
+                  PopupMenuItem(
+                    value: 'delete',
+                    child: Text(
+                      'Удалить с устройства',
+                      style: TextStyle(
+                        color: Theme.of(context).colorScheme.error,
+                      ),
+                    ),
+                  ),
                 for (final name in song.artists)
                   PopupMenuItem(
                     value: 'artist:$name',

@@ -4,6 +4,7 @@ import 'dart:isolate';
 import 'package:audio_metadata_reader/audio_metadata_reader.dart';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart' show listEquals, setEquals;
+import 'package:path/path.dart' as p;
 import 'music_source.dart';
 
 Future<String> digest(File f) async =>
@@ -411,13 +412,99 @@ class Archive {
       lists.map((name, ids) => MapEntry(name, ids.toList()));
   Map<String, Set<String>> _parseLists(Map lists) =>
       lists.map((name, ids) => MapEntry(name as String, Set<String>.from(ids)));
-  Future<void> _savePlaylists([Map<String, Set<String>>? next]) =>
-      _writeTags(listsFile, {
-        'version': 2,
-        'lists': _serialize(next ?? playlists),
-        'base': _serialize(_baseline),
-        'origin': _origin,
-      });
+  Future<void> _savePlaylists([
+    Map<String, Set<String>>? next,
+    Map<String, Set<String>>? baseline,
+  ]) => _writeTags(listsFile, {
+    'version': 2,
+    'lists': _serialize(next ?? playlists),
+    'base': _serialize(baseline ?? _baseline),
+    'origin': _origin,
+  });
+
+  /// Delete only MusicBox-managed files in this library, never an import
+  /// source or a path supplied by another device.
+  Future<void> deleteLocal(Song song) async {
+    final id = song.id;
+    final current = local[id];
+    if (current == null ||
+        current.id != id ||
+        current.file == null ||
+        current.file!.path != song.file?.path) {
+      throw const FormatException('Трека больше нет на устройстве.');
+    }
+    // Reuse the catalog's validation of the content ID and audio extension.
+    final path = audio(Song.parse(current.toJson()));
+    if (path.path != current.file!.path) {
+      throw const FormatException('Файл находится вне библиотеки MusicBox.');
+    }
+    final audioName = p.basename(path.path);
+    final names = {
+      audioName,
+      '$audioName.part',
+      '$audioName.cover',
+      '$audioName.cover.part',
+      '$audioName.cover.bak',
+      '$id.video.mkv',
+      '$id.video.mkv.part',
+      '$id.json',
+      '$id.json.part',
+      '$id.lrc',
+    };
+    final lyricTemp = RegExp(
+      '^$id'
+      r'\.lrc\.\d+\.part$',
+    );
+    final files = <File>[];
+    await for (final entry in dir.list(followLinks: false)) {
+      final name = p.basename(entry.path);
+      if (!names.contains(name) && !lyricTemp.hasMatch(name)) continue;
+      if (entry is! File) {
+        throw FormatException('Ожидался обычный файл: $name');
+      }
+      files.add(entry);
+    }
+
+    Map<String, Set<String>> withoutTrack(Map<String, Set<String>> lists) => {
+      for (final entry in lists.entries)
+        if (entry.value.any((value) => value != id))
+          entry.key: entry.value.difference({id}),
+    };
+    // Remove the ID from both snapshots. Otherwise syncPlaylists would
+    // interpret a local file deletion as an edit to shared playlists.
+    final next = withoutTrack(playlists);
+    final base = withoutTrack(_baseline);
+    final staging = await dir.createTemp('.remove-');
+    final moved = <File, File>{};
+    try {
+      for (final original in files) {
+        moved[original] = await original.rename(
+          p.join(staging.path, p.basename(original.path)),
+        );
+      }
+      if (!mapEqualsSets(next, playlists) || !mapEqualsSets(base, _baseline)) {
+        await _savePlaylists(next, base);
+      }
+    } on FileSystemException {
+      // A locked file or a failed playlist write must leave the song usable.
+      for (final entry in moved.entries.toList().reversed) {
+        await entry.value.rename(entry.key.path);
+      }
+      await staging.delete();
+      rethrow;
+    }
+    playlists
+      ..clear()
+      ..addAll(next);
+    _baseline = base;
+    _pending.removeWhere((key) => key.$1 == id);
+    _sourceAdds.remove(id);
+    local.remove(id);
+    for (final file in moved.values) {
+      await file.delete();
+    }
+    await staging.delete();
+  }
 
   Future<void> syncPlaylists() async {
     if (server == null) {

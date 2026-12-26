@@ -167,7 +167,7 @@ void main() {
       expect(player.state.shuffle, isTrue);
       expect(deck.queue.length, 2);
       expect(errors, isEmpty);
-      await deck.stopForMove();
+      await deck.clearQueue();
       expect(deck.queue, isEmpty);
       expect(deck.current, isNull);
       generate('from-video.opus', 'Stream', 'Nova');
@@ -207,6 +207,26 @@ void main() {
           .timeout(const Duration(seconds: 5));
       await loaded.future.timeout(const Duration(seconds: 3));
       expect(deck.lyrics!.at(const Duration(seconds: 1)), 'Припев');
+      await deck.start(duet, [duet, track, opus]);
+      await player.stream.position
+          .firstWhere(
+            (p) => deck.current?.id == duet.id && p.inMilliseconds > 50,
+          )
+          .timeout(const Duration(seconds: 5));
+      await deck.removeFromQueue(track.id);
+      await a.deleteLocal(track);
+      expect(deck.current!.id, duet.id);
+      expect(deck.queue.map((s) => s.id), [duet.id, opus.id]);
+      await deck.removeFromQueue(duet.id);
+      await a.deleteLocal(duet);
+      expect(deck.current!.id, opus.id);
+      expect(deck.queue.single.id, opus.id);
+      await deck.removeFromQueue(opus.id);
+      await a.deleteLocal(opus);
+      expect(deck.current, isNull);
+      expect(deck.queue, isEmpty);
+      expect(deck.lyrics, isNull);
+      expect(player.state.playing, isFalse);
       expect(errors, isEmpty);
     },
     skip: Platform.environment['MUSICBOX_NATIVE_TEST'] != '1',

@@ -143,6 +143,13 @@ class _MusicHandler extends BaseAudioHandler {
   void _track() {
     final song = deck.current;
     if (song == null) {
+      if (mediaItem.value != null) {
+        _stopped = true;
+        _resume = false;
+        mediaItem.add(null);
+        playbackState.add(PlaybackState());
+        unawaited(session.setActive(false));
+      }
       return;
     }
     final engine = deck.player;
@@ -223,7 +230,9 @@ class _MusicHandler extends BaseAudioHandler {
   @override
   Future<void> play() async {
     final engine = _engine;
-    if (engine == null || !await session.setActive(true)) {
+    if (engine == null ||
+        deck.current == null ||
+        !await session.setActive(true)) {
       return;
     }
     if (engine.state.completed) {

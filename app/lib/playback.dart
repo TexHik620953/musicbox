@@ -122,7 +122,7 @@ class Playback extends ChangeNotifier {
     _update();
   }
 
-  Future<void> stopForMove() async {
+  Future<void> clearQueue() async {
     _lookup?.cancel();
     _byUri.clear();
     current = null;
@@ -131,6 +131,16 @@ class Playback extends ChangeNotifier {
     index = 0;
     _update();
     await _player?.stop();
+  }
+
+  Future<void> removeFromQueue(String id) async {
+    final position = queue.indexWhere((song) => song.id == id);
+    if (position < 0) return;
+    if (queue.length == 1) return clearQueue();
+    await player.remove(position);
+    _byUri.removeWhere((_, song) => song.id == id);
+    // Apply the native queue immediately, even if its stream event is pending.
+    _changed(player.state.playlist);
   }
 
   Future<void> start(Song selected, Iterable<Song> visible) async {

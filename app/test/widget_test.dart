@@ -6,6 +6,52 @@ import 'package:musicbox/main.dart';
 
 void main() {
   testWidgets(
+    'phone confirms local deletion, cancel and server-only track are safe',
+    (tester) async {
+      tester.view.physicalSize = const Size(320, 640);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final archive = MemoryArchive();
+      final song = Song.parse({
+        'ID': 'a' * 64,
+        'Name': 'demo.mp3',
+        'Title': 'Тест',
+        'Artists': ['Группа'],
+      });
+      archive.remote[song.id] = song;
+      archive.local[song.id] = Song.parse({
+        ...song.toJson(),
+        'Video': true,
+      }, archive.audio(song));
+      await tester.pumpWidget(MaterialApp(home: Library(archive)));
+      await tester.pumpAndSettle();
+      Future<void> openMenu() async {
+        await tester.tap(find.byTooltip('Действия с треком'));
+        await tester.pumpAndSettle();
+      }
+
+      Future<void> confirm(String button) async {
+        await openMenu();
+        await tester.tap(find.text('Удалить с устройства'));
+        await tester.pumpAndSettle();
+        expect(find.textContaining('аудио, видео'), findsOneWidget);
+        expect(find.textContaining('В домашнем архиве'), findsOneWidget);
+        await tester.tap(find.text(button));
+        await tester.pumpAndSettle();
+      }
+
+      await confirm('Отмена');
+      expect(archive.local, hasLength(1));
+      await confirm('Удалить');
+      expect(archive.local, isEmpty);
+      expect(archive.remote.values.single, song);
+      await openMenu();
+      expect(find.text('Удалить с устройства'), findsNothing);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
+  testWidgets(
     'Receive accepts pasted pairing and archive codes with explicit confirmation',
     (tester) async {
       final archive = MemoryArchive();
@@ -186,6 +232,11 @@ void main() {
 
 class MemoryArchive extends Archive {
   MemoryArchive() : super(Directory.systemTemp);
+  @override
+  Future<void> deleteLocal(Song song) async {
+    local.remove(song.id);
+  }
+
   @override
   Future<void> load() async {}
   @override

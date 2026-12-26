@@ -144,6 +144,96 @@ void main() {
     expect(record['CoverSize'], 3);
   });
 
+  test(
+    'delete one local track with all companions, no unrelated files',
+    () async {
+      final song = archive.local[id]!;
+      await archive.saveVideo(song, (file) => file.writeAsString('video'));
+      await archive.editTags(song, ['edited']);
+      await archive.toggle(Archive.favorites, song);
+      final other = await archive.import(
+        await File(p.join(root.path, 'other.mp3')).writeAsString('other'),
+        'other.mp3',
+      );
+      await archive.addToPlaylist('Дорога', [other]);
+      for (final suffix in [
+        'mp3.part',
+        'mp3.cover.bak',
+        'mp3.cover.part',
+        'video.mkv.part',
+        'json.part',
+        'lrc.10.part',
+      ]) {
+        await File(p.join(source.path, '$id.$suffix')).writeAsString('partial');
+      }
+      final unrelated = await File(
+        p.join(source.path, '$id.notes'),
+      ).writeAsString('keep');
+      await archive.deleteLocal(song);
+      expect(archive.local.keys, [other.id]);
+      expect(archive.playlists, {
+        'Дорога': {other.id},
+      });
+      expect(await File(p.join(root.path, 'demo.mp3')).readAsString(), 'demo');
+      expect(await unrelated.readAsString(), 'keep');
+      expect(
+        source.listSync().where(
+          (f) =>
+              f.path != unrelated.path &&
+              (f.path.contains(id) || f is Directory),
+        ),
+        isEmpty,
+      );
+      final reopened = Archive(source);
+      addTearDown(reopened.http.close);
+      await reopened.load();
+      expect(reopened.local.keys, [other.id]);
+      expect(reopened.playlists, archive.playlists);
+      expect((await storage.usage(source)).video, 0);
+      expect((await storage.usage(source)).artwork, 0);
+      await expectLater(reopened.deleteLocal(song), throwsFormatException);
+    },
+  );
+
+  test('delete rolls back files when playlist commit fails', () async {
+    final song = await archive.saveVideo(
+      archive.local[id]!,
+      (file) => file.writeAsString('video'),
+    );
+    await Directory('${archive.listsFile.path}.part').create();
+    await expectLater(
+      archive.deleteLocal(song),
+      throwsA(isA<FileSystemException>()),
+    );
+    expect(archive.local[id], song);
+    expect(archive.playlists['Дорога'], {id});
+    expect(await audio.readAsString(), 'demo');
+    expect(await song.cover!.readAsString(), 'abc');
+    expect(await song.video!.readAsString(), 'video');
+    expect(
+      await File(p.join(source.path, '$id.lrc')).readAsString(),
+      '[00:01]A',
+    );
+    expect(await File(p.join(source.path, '$id.json')).exists(), isTrue);
+  });
+
+  test(
+    'delete refuses a linked companion and leaves its target untouched',
+    () async {
+      final outside = await File(
+        p.join(root.path, 'elsewhere'),
+      ).writeAsString('private');
+      await Link(p.join(source.path, '$id.video.mkv')).create(outside.path);
+      await expectLater(
+        archive.deleteLocal(archive.local[id]!),
+        throwsFormatException,
+      );
+      expect(await outside.readAsString(), 'private');
+      expect(await audio.exists(), isTrue);
+    },
+    skip: Platform.isWindows,
+  );
+
   test('missing drive does not silently create a new library', () async {
     await storage.move(archive, target, progress: progress);
     final renamed = await target.rename(p.join(root.path, 'moved'));

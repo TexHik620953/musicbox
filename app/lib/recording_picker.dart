@@ -28,7 +28,7 @@ Future<ImportEntry?> chooseRecording(
   BuildContext context,
   Archive archive,
   ImportEntry entry, {
-  bool firefox = false,
+  YouTubeBrowser browser = YouTubeBrowser.none,
 }) async {
   final track = entry.track;
   final library = {...archive.remote, ...archive.local}.values;
@@ -59,7 +59,9 @@ Future<ImportEntry?> chooseRecording(
                       title: Text('Найти на ${service.tag}'),
                       onTap: () async {
                         final job = entry.createDownload()
-                          ..firefox = firefox && service == Service.youtube;
+                          ..browser = service == Service.youtube
+                              ? browser
+                              : YouTubeBrowser.none;
                         late final results = job.search(
                           track,
                           service,

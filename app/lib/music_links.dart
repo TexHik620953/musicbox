@@ -10,20 +10,14 @@ import 'public_api.dart';
 import 'media_runtime.dart';
 import 'download_failure.dart';
 import 'music_source.dart';
+import 'youtube_browser.dart';
 import 'package:path_provider/path_provider.dart';
 export 'music_source.dart' show Service;
+export 'youtube_browser.dart';
 
 part 'youtube_playlist.dart';
 part 'audio_search.dart';
 part 'artwork.dart';
-
-bool get firefoxSupported => Platform.isLinux || Platform.isWindows;
-
-// The bundled downloader handles the local browser profile itself. Never
-// export a cookie jar, or apply this option to other services.
-List<String> _youtubeOptions(bool firefox) => firefox && firefoxSupported
-    ? const ['--cookies-from-browser', 'firefox']
-    : const [];
 
 class LinkedTrack {
   final String title;
@@ -189,11 +183,11 @@ class MusicLink {
   Future<LinkedCollection> resolve({
     FetchText fetch = publicText,
     bool videoOnly = false,
-    bool firefox = false,
+    YouTubeBrowser browser = YouTubeBrowser.none,
     String executable = 'yt-dlp',
   }) async {
     if (playlist != null && (!videoOnly || audioSource == null)) {
-      return _youtubePlaylist(playlist!, fetch, executable, firefox);
+      return _youtubePlaylist(playlist!, fetch, executable, browser);
     }
     final body = await fetch(metadata);
     const unavailable = FormatException(
@@ -306,7 +300,7 @@ class MissingDownloader extends FormatException {
 }
 
 class AudioDownload {
-  bool firefox = false;
+  YouTubeBrowser browser = YouTubeBrowser.none;
   final Directory? logDirectory;
   AudioDownload({this.logDirectory});
   Process? _process;
@@ -358,7 +352,7 @@ class AudioDownload {
       } else {
         final proc = await MediaRuntime.packaged.start(executable, [
           '--ignore-config',
-          if (source.host == 'www.youtube.com') ..._youtubeOptions(firefox),
+          if (source.host == 'www.youtube.com') ...browser.options,
           '--no-playlist',
           '--newline',
           '--progress',

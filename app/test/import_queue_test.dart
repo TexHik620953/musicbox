@@ -314,21 +314,19 @@ void main() {
     await tester.enterText(field, spotifyUrl);
     await tester.pumpAndSettle();
     expect(find.textContaining('Поиск аудио'), findsOneWidget);
-    final browser = find.widgetWithText(
-      SwitchListTile,
-      'Использовать Firefox для YouTube',
-    );
-    expect(tester.widget<SwitchListTile>(browser).value, isFalse);
-    await tester.tap(browser);
+    await tester.tap(find.text('Без браузера'));
     await tester.pumpAndSettle();
-    expect(tester.widget<SwitchListTile>(browser).value, isTrue);
+    await tester.tap(find.text('Firefox').last);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('последнего активного'), findsOneWidget);
     await tester.tap(find.text('YouTube'));
     await tester.pumpAndSettle();
     expect(tester.widget<TextField>(field).controller!.text, isEmpty);
     await tester.tap(find.text('Spotify'));
     await tester.pumpAndSettle();
     expect(tester.widget<TextField>(field).controller!.text, spotifyUrl);
-    expect(tester.widget<SwitchListTile>(browser).value, isFalse);
+    expect(find.text('Без браузера'), findsOneWidget);
+    expect(find.textContaining('последнего активного'), findsNothing);
     await tester.tap(find.text('Проверить'));
     await tester.pumpAndSettle();
     expect(find.text('Скачать · 2'), findsOneWidget);
@@ -339,6 +337,32 @@ void main() {
     await tester.pumpAndSettle();
     expect(tester.widget<CheckboxListTile>(lyrics).value, isTrue);
   });
+
+  testWidgets(
+    'cancelling experimental Yandex selection clears browser access',
+    (tester) async {
+      await tester.pumpWidget(MaterialApp(home: ImportDialog(queue)));
+      await tester.enterText(find.byType(TextField), spotifyUrl);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Без браузера'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Google Chrome').last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Google Chrome'));
+      await tester.pumpAndSettle();
+      final yandex = find.text('Яндекс Браузер (эксп.)').last;
+      await tester.ensureVisible(yandex);
+      await tester.pumpAndSettle();
+      await tester.tap(yandex);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('browser://version'), findsOneWidget);
+      await tester.tap(find.text('Отмена'));
+      await tester.pumpAndSettle();
+      expect(find.text('Без браузера'), findsOneWidget);
+      expect(find.textContaining('последнего активного'), findsNothing);
+      expect(queue.batches, isEmpty);
+    },
+  );
 
   testWidgets(
     'minimize during search, pause between tracks and select recording for a failed row',

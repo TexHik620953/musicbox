@@ -135,7 +135,7 @@ class _Catalog extends Archive {
 
 class _Blocked extends AudioDownload {
   final attempts = <String>[];
-  final firefoxAttempts = <bool>[];
+  final browsers = <YouTubeBrowser>[];
 
   @override
   Future<Song> downloadAudio(
@@ -145,7 +145,7 @@ class _Blocked extends AudioDownload {
     String executable = 'yt-dlp',
   }) async {
     attempts.add(track.title);
-    firefoxAttempts.add(firefox);
+    browsers.add(browser);
     throw DownloadFailure(DownloadIssue.verification);
   }
 }
@@ -177,6 +177,14 @@ void main() {
     );
   });
   test('diagnostics distinguish request limits from per-track failures', () {
+    expect(
+      DownloadIssue.classify('Could not copy Chrome cookie database.'),
+      DownloadIssue.browser,
+    );
+    expect(
+      DownloadIssue.classify('could not find edge cookies database'),
+      DownloadIssue.browser,
+    );
     expect(
       DownloadIssue.classify(
         'could not find firefox cookies database in /home/test',
@@ -341,19 +349,27 @@ exit 1
     );
     expect(find.text('YouTube просит войти'), findsOneWidget);
     expect(find.textContaining('ещё 1'), findsOneWidget);
-    await tester.tap(find.text('Повторить с Firefox'));
+    await tester.tap(find.text('Без браузера'));
     await tester.pumpAndSettle();
-    expect(task.firefoxAttempts, [false, true]);
+    await tester.tap(find.text('Google Chrome').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Повторить'));
+    await tester.pumpAndSettle();
+    expect(task.browsers, [YouTubeBrowser.none, YouTubeBrowser.chrome]);
     expect(find.text('YouTube просит войти'), findsNothing);
     expect(find.text('Скопировать недостающие · 2'), findsOneWidget);
     await tester.tap(find.byTooltip('Повторить незавершённые'));
     await tester.pumpAndSettle();
     expect(task.attempts, ['North', 'North', 'North']);
-    expect(task.firefoxAttempts, [false, true, false]);
+    expect(task.browsers, [
+      YouTubeBrowser.none,
+      YouTubeBrowser.chrome,
+      YouTubeBrowser.none,
+    ]);
     expect(archive.additions, ['Birds']);
   });
   test(
-    'Firefox option reaches only explicitly selected YouTube jobs',
+    'Browser option reaches only explicitly selected YouTube jobs',
     () async {
       final dir = await Directory.systemTemp.createTemp('mb-browser-options');
       addTearDown(() => dir.delete(recursive: true));
@@ -368,39 +384,65 @@ case "$*" in
 esac
 ''');
       expect((await Process.run('chmod', ['+x', tool.path])).exitCode, 0);
-      Future<void> check(bool enabled) async {
+      Future<void> check(String? option) async {
         final args = await File('${tool.path}.args').readAsLines();
-        expect(args.contains('--cookies-from-browser'), enabled);
-        if (enabled) {
-          expect(args[args.indexOf('--cookies-from-browser') + 1], 'firefox');
+        expect(args.contains('--cookies-from-browser'), option != null);
+        if (option != null) {
+          expect(args[args.indexOf('--cookies-from-browser') + 1], option);
         }
         expect(args, isNot(contains('--cookies')));
       }
 
       final playlist = MusicLink.parse(listUrl);
       await playlist.resolve(executable: tool.path);
-      await check(false);
+      await check(null);
       final track = (await playlist.resolve(
         executable: tool.path,
-        firefox: true,
+        browser: YouTubeBrowser.firefox,
       )).tracks.single;
-      await check(true);
-      final job = AudioDownload()..firefox = true;
+      await check('firefox');
+      final job = AudioDownload()..browser = YouTubeBrowser.chrome;
       for (final service in [Service.youtube, Service.soundcloud]) {
         await job.search(track, service, executable: tool.path);
-        await check(service == Service.youtube);
+        await check(service == Service.youtube ? 'chrome' : null);
       }
+      final folder = '${dir.path}/Yandex Browser/Profile 1';
+      job.browser = YouTubeBrowser.yandex(folder);
       await job.downloadAudio(playlist, track, archive, executable: tool.path);
-      await check(true);
+      await check('chromium:$folder');
       await job.downloadAudio(
         MusicLink.parse('https://soundcloud.com/user/music'),
         track,
         archive,
         executable: tool.path,
       );
-      await check(false);
+      await check(null);
     },
     skip: !Platform.isLinux,
+  );
+  test(
+    'Browser presets use only supported desktop options and local profile folders',
+    () {
+      expect(YouTubeBrowser.none.options, isEmpty);
+      expect(YouTubeBrowser.choices.skip(1).map((b) => b.options.last), [
+        'firefox',
+        'chrome',
+        'edge',
+        'chromium',
+        'brave',
+        'opera',
+        'vivaldi',
+        'whale',
+      ]);
+      for (final path in [
+        'Default',
+        'Profile 1',
+        Directory.systemTemp.path,
+        '${Directory.systemTemp.path}/Default::other',
+      ]) {
+        expect(() => YouTubeBrowser.yandex(path), throwsFormatException);
+      }
+    },
   );
   test(
     'playlist links keep list, watch links allow single-video opt-out',

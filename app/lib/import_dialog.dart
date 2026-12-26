@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'archive.dart';
+import 'browser_picker.dart';
 import 'design.dart';
 import 'download_manager.dart';
 import 'downloads.dart';
@@ -42,7 +43,7 @@ class _ImportDialogState extends State<ImportDialog> {
   final drafts = <Service, String>{};
   Service source = Service.youtube;
   bool loading = false, videoOnly = false;
-  bool firefox = false;
+  YouTubeBrowser browser = YouTubeBrowser.none;
   String? problem;
   MusicLink? get link {
     try {
@@ -63,7 +64,7 @@ class _ImportDialogState extends State<ImportDialog> {
     field.text = drafts[source] ?? '';
     problem = null;
     videoOnly = false;
-    firefox = false;
+    browser = YouTubeBrowser.none;
   });
 
   Future<void> preview() async {
@@ -78,7 +79,7 @@ class _ImportDialogState extends State<ImportDialog> {
       final result = await parsed.resolve(
         fetch: widget.fetch,
         videoOnly: videoOnly,
-        firefox: firefox,
+        browser: browser,
         executable: widget.executable,
       );
       if (!mounted) return;
@@ -89,7 +90,7 @@ class _ImportDialogState extends State<ImportDialog> {
           widget.queue,
           parsed,
           result,
-          firefox: firefox,
+          browser: browser,
           executable: widget.executable,
         ),
       );
@@ -200,7 +201,7 @@ class _ImportDialogState extends State<ImportDialog> {
                   source = link?.service ?? source;
                   drafts[source] = v;
                   videoOnly = false;
-                  firefox = false;
+                  browser = YouTubeBrowser.none;
                   problem = null;
                 }),
                 onSubmitted: (_) => preview(),
@@ -235,20 +236,17 @@ class _ImportDialogState extends State<ImportDialog> {
                 )
               else
                 Text(source.info, style: theme.textTheme.bodySmall),
-              if (firefoxSupported &&
+              if (YouTubeBrowser.supported &&
                   link != null &&
-                  source != Service.soundcloud)
-                SwitchListTile(
-                  contentPadding: EdgeInsets.zero,
-                  value: firefox,
+                  source != Service.soundcloud) ...[
+                const SizedBox(height: 16),
+                BrowserPicker(
+                  browser,
                   onChanged: loading
                       ? null
-                      : (value) => setState(() => firefox = value),
-                  title: const Text('Использовать Firefox для YouTube'),
-                  subtitle: const Text(
-                    'Только для этого импорта. yt-dlp прочитает cookies последнего активного профиля Firefox. Запросы к YouTube могут выполняться от вашего имени.',
-                  ),
+                      : (value) => setState(() => browser = value),
                 ),
+              ],
               if (problem != null)
                 Padding(
                   padding: const EdgeInsets.only(top: 8),
@@ -316,7 +314,7 @@ class ImportPreview extends StatefulWidget {
   final MusicLink link;
   final LinkedCollection result;
   final String executable;
-  final bool firefox;
+  final YouTubeBrowser browser;
   final AudioDownload Function() createDownload;
   const ImportPreview(
     this.queue,
@@ -324,7 +322,7 @@ class ImportPreview extends StatefulWidget {
     this.result, {
     super.key,
     this.executable = 'yt-dlp',
-    this.firefox = false,
+    this.browser = YouTubeBrowser.none,
     this.createDownload = AudioDownload.new,
   });
   @override
@@ -386,7 +384,7 @@ class _PreviewState extends State<ImportPreview> {
         createDownload: widget.createDownload,
         executable: widget.executable,
       ),
-      firefox: widget.firefox,
+      browser: widget.browser,
     );
     if (choice == null || !mounted) return;
     setState(() {
@@ -417,7 +415,7 @@ class _PreviewState extends State<ImportPreview> {
     widget.queue.enqueueImport(
       '${widget.link.service.tag} · ${name.trim()}',
       entries,
-      firefox: widget.firefox,
+      browser: widget.browser,
     );
     Navigator.pop(context, name.trim());
   }

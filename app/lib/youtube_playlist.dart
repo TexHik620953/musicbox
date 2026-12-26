@@ -10,7 +10,7 @@ Future<LinkedCollection> _youtubePlaylist(
   Uri url,
   FetchText fetch,
   String executable,
-  bool firefox,
+  YouTubeBrowser browser,
 ) async {
   if (executable.isNotEmpty &&
       (Platform.isLinux || Platform.isWindows || Platform.isAndroid)) {
@@ -22,7 +22,7 @@ Future<LinkedCollection> _youtubePlaylist(
       } else {
         final process = await MediaRuntime.packaged.start(executable, [
           '--ignore-config',
-          ..._youtubeOptions(firefox),
+          ...browser.options,
           '--encoding',
           'utf-8',
           '--flat-playlist',
@@ -79,7 +79,8 @@ Future<LinkedCollection> _youtubePlaylist(
       }
     } on DownloadFailure catch (e) {
       if (e.issue == DownloadIssue.browser ||
-          e.issue == DownloadIssue.verification && firefox) {
+          e.issue == DownloadIssue.verification &&
+              browser != YouTubeBrowser.none) {
         rethrow;
       }
       // Try the public page when the browser option is off.

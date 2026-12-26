@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'browser_picker.dart';
 import 'design.dart';
 import 'downloads.dart';
 import 'music_links.dart';
@@ -66,9 +67,20 @@ class _DownloadManagerState extends State<DownloadManager> {
   DownloadQueue get queue => widget.queue;
   final collapsed = <DownloadBatch>{};
 
-  Future<void> _choose(DownloadBatch batch, DownloadItem item) async {
-    final entry = await chooseRecording(context, queue.archive, item.entry!);
-    if (mounted && entry != null) queue.replaceRecording(batch, item, entry);
+  Future<void> _choose(
+    DownloadBatch batch,
+    DownloadItem item, {
+    YouTubeBrowser browser = YouTubeBrowser.none,
+  }) async {
+    final entry = await chooseRecording(
+      context,
+      queue.archive,
+      item.entry!,
+      browser: browser,
+    );
+    if (mounted && entry != null) {
+      queue.replaceRecording(batch, item, entry, browser: browser);
+    }
   }
 
   Future<void> _verification(DownloadBatch batch) async {
@@ -82,46 +94,69 @@ class _DownloadManagerState extends State<DownloadManager> {
     batch.verificationShown = true;
     final blocked = batch.verificationItems.toList();
     final first = blocked.first;
+    var browser = YouTubeBrowser.none;
     final action = await showDialog<String>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        scrollable: true,
-        title: const Text('YouTube просит войти'),
-        content: Text(
-          [
-            '«${first.title}»${blocked.length == 1 ? '' : ' и ещё ${blocked.length - 1}'}',
-            'YouTube просит подтвердить, что вы не робот, но не передал капчу для показа в MusicBox.',
-            if (firefoxSupported)
-              '${first.usedFirefox ? 'Вход через Firefox не помог. Проверьте активный профиль.' : 'Войдите в YouTube в Firefox.'} '
-                  'При повторе с Firefox yt-dlp прочитает cookies последнего активного профиля и обратится к YouTube от вашего имени. Только для этих треков.',
-          ].join('\n\n'),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('Позже'),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, update) => AlertDialog(
+          scrollable: true,
+          title: Text(
+            first.browserError ? 'Профиль недоступен' : 'YouTube просит войти',
           ),
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, 'choose'),
-            child: const Text('Выбрать запись'),
-          ),
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, 'retry'),
-            child: Text(firefoxSupported ? 'Без Firefox' : 'Повторить'),
-          ),
-          if (firefoxSupported)
-            FilledButton(
-              onPressed: () => Navigator.pop(ctx, 'firefox'),
-              child: const Text('Повторить с Firefox'),
+          content: SizedBox(
+            width: 440,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(
+                  '«${first.title}»${blocked.length == 1 ? '' : ' и ещё ${blocked.length - 1}'}',
+                ),
+                const SizedBox(height: 12),
+                Text(
+                  first.browserError
+                      ? 'Загрузчик не смог прочитать cookies: ${first.usedBrowser ?? 'профиль недоступен'}. Попробуйте другой браузер.'
+                      : 'YouTube просит подтвердить, что вы не робот, но не передал капчу для показа в MusicBox.',
+                ),
+                if (YouTubeBrowser.supported) ...[
+                  if (!first.browserError) ...[
+                    const SizedBox(height: 8),
+                    Text(
+                      first.usedBrowser == null
+                          ? 'Выберите браузер, в котором вы вошли в YouTube.'
+                          : 'Вход через ${first.usedBrowser} не помог. Проверьте профиль или выберите другой браузер.',
+                    ),
+                  ],
+                  const SizedBox(height: 20),
+                  BrowserPicker(
+                    browser,
+                    onChanged: (value) => update(() => browser = value),
+                  ),
+                ],
+              ],
             ),
-        ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Позже'),
+            ),
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, 'choose'),
+              child: const Text('Выбрать запись'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, 'retry'),
+              child: const Text('Повторить'),
+            ),
+          ],
+        ),
       ),
     );
     if (!mounted || action == null) return;
     if (action == 'choose') {
-      await _choose(batch, first);
+      await _choose(batch, first, browser: browser);
     } else {
-      queue.retryYouTube(batch, firefox: action == 'firefox');
+      queue.retryYouTube(batch, browser: browser);
     }
   }
 

@@ -6,7 +6,7 @@ import 'package:path_provider/path_provider.dart';
 enum DownloadIssue {
   verification('YouTube требует входа для проверки «Я не робот».', pause: true),
   browser(
-    'Не удалось прочитать cookies Firefox. Проверьте профиль Firefox и вход в YouTube. Можно повторить без браузера.',
+    'Не удалось прочитать cookies выбранного браузера. Проверьте профиль или выберите другой браузер.',
     pause: true,
   ),
   limited('Сервис ограничил частоту запросов. Попробуйте позже.', pause: true),
@@ -35,7 +35,11 @@ enum DownloadIssue {
     if (error.contains('not a bot') && error.contains('sign in')) {
       return verification;
     }
-    if (error.contains('firefox cookies database') ||
+    if (error.contains('cookies database') ||
+        error.contains('cookie database') ||
+        error.contains('failed to load cookies') ||
+        error.contains('failed to decrypt with dpapi') ||
+        error.contains('could not find local state file') ||
         error.contains('could not copy firefox') ||
         error.contains('cookies.sqlite') ||
         error.contains('database is locked')) {

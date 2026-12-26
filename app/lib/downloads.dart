@@ -38,9 +38,10 @@ class DownloadItem {
   String? error;
   String? lyricsStatus;
   String? coverStatus;
-  bool _firefox = false;
+  YouTubeBrowser _browser = YouTubeBrowser.none;
+  String? usedBrowser;
   bool needsVerification = false;
-  bool get usedFirefox => _firefox;
+  bool browserError = false;
   DownloadItem(this.song, bool local)
     : entry = null,
       total = song!.size,
@@ -199,6 +200,7 @@ class DownloadQueue extends ChangeNotifier {
     for (final item in only == null ? batch.items : [only]) {
       if (!item.cancellable) continue;
       item.state = DownloadState.cancelled;
+      item._browser = YouTubeBrowser.none;
       if (item == current) _disconnect?.call();
     }
     // Wake the reader even if it is waiting on a paused chunk.
@@ -216,13 +218,13 @@ class DownloadQueue extends ChangeNotifier {
   void retry(DownloadBatch batch, [DownloadItem? only]) =>
       _retry(batch, only == null ? batch.items : [only]);
 
-  void retryYouTube(DownloadBatch batch, {required bool firefox}) =>
-      _retry(batch, batch.verificationItems.toList(), firefox: firefox);
+  void retryYouTube(DownloadBatch batch, {required YouTubeBrowser browser}) =>
+      _retry(batch, batch.verificationItems.toList(), browser: browser);
 
   void _retry(
     DownloadBatch batch,
     List<DownloadItem> items, {
-    bool firefox = false,
+    YouTubeBrowser browser = YouTubeBrowser.none,
   }) {
     if (_disposed ||
         !batch.finished ||
@@ -235,8 +237,10 @@ class DownloadQueue extends ChangeNotifier {
     batches.add(batch);
     for (final item in items) {
       if (item.retryable) {
-        item._firefox = firefox && firefoxSupported;
+        item._browser = browser;
+        item.usedBrowser = null;
         item.needsVerification = false;
+        item.browserError = false;
         item.state = DownloadState.queued;
         item.error = null;
         item.received = 0;
@@ -341,6 +345,7 @@ class DownloadQueue extends ChangeNotifier {
         };
       }
     } finally {
+      item._browser = YouTubeBrowser.none;
       _disconnect?.call();
       _disconnect = null;
       current = null;

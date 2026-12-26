@@ -44,8 +44,9 @@ extension ImportQueue on DownloadQueue {
   void replaceRecording(
     DownloadBatch batch,
     DownloadItem item,
-    ImportEntry entry,
-  ) {
+    ImportEntry entry, {
+    YouTubeBrowser browser = YouTubeBrowser.none,
+  }) {
     if (_disposed ||
         !batch.finished ||
         !item.retryable ||
@@ -55,13 +56,13 @@ extension ImportQueue on DownloadQueue {
     final index = batch.items.indexOf(item);
     if (index < 0) return;
     batch.items[index] = DownloadItem._import(entry);
-    retry(batch, batch.items[index]);
+    _retry(batch, [batch.items[index]], browser: browser);
   }
 
   void enqueueImport(
     String name,
     List<ImportEntry> entries, {
-    bool firefox = false,
+    YouTubeBrowser browser = YouTubeBrowser.none,
   }) {
     if (_disposed || entries.isEmpty) return;
     batches.add(
@@ -69,7 +70,7 @@ extension ImportQueue on DownloadQueue {
         name,
         [
           for (final entry in entries)
-            DownloadItem._import(entry).._firefox = firefox && firefoxSupported,
+            DownloadItem._import(entry).._browser = browser,
         ],
         const {},
         null,
@@ -234,20 +235,20 @@ extension ImportQueue on DownloadQueue {
     FormatException? failure;
     for (final source in sources) {
       _check(item);
+      final browser = source == Service.youtube
+          ? item._browser
+          : YouTubeBrowser.none;
+      if (browser != YouTubeBrowser.none) item.usedBrowser = browser.label;
       final reason = batch._blocked[source];
       if (reason != null) {
-        if (reason is DownloadFailure &&
-            reason.issue == DownloadIssue.verification) {
-          item.needsVerification = true;
-        }
+        if (source == Service.youtube) _markYouTubeIssue(item, reason);
         if (failure == null) {
           item.source = source.tag;
           failure = FormatException('Отложено: ${reason.message}');
         }
         continue;
       }
-      final task = request.createDownload()
-        ..firefox = source == Service.youtube && item._firefox;
+      final task = request.createDownload()..browser = browser;
       _disconnect = task.cancel;
       var selected = track;
       item.source = source.tag;
@@ -314,10 +315,7 @@ extension ImportQueue on DownloadQueue {
           rethrow;
         }
         if (e is DownloadFailure && e.issue.pause) {
-          if (source == Service.youtube &&
-              e.issue == DownloadIssue.verification) {
-            item.needsVerification = true;
-          }
+          if (source == Service.youtube) _markYouTubeIssue(item, e);
           batch._blocked[source] = e;
         }
       } finally {
@@ -330,5 +328,12 @@ extension ImportQueue on DownloadQueue {
         const FormatException(
           'Нет точного совпадения. Выберите запись вручную.',
         );
+  }
+
+  void _markYouTubeIssue(DownloadItem item, FormatException error) {
+    if (error is! DownloadFailure) return;
+    item.browserError = error.issue == DownloadIssue.browser;
+    item.needsVerification =
+        item.browserError || error.issue == DownloadIssue.verification;
   }
 }

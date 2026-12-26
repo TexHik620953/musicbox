@@ -123,6 +123,69 @@ void main() {
   );
 
   loopbackTest(
+    'repair old covers and missing clips, retry just the damaged file',
+    () async {
+      final root = await Directory.systemTemp.createTemp('mb-repair-');
+      addTearDown(() => root.delete(recursive: true));
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      final requests = <String>[];
+      final png = await File('assets/musicbox.png').readAsBytes();
+      final video = utf8.encode('clip');
+      final source = Song.parse({
+        ...red.toJson(),
+        'CoverHash': sha256.convert(png).toString(),
+        'CoverSize': png.length,
+        'VideoHash': sha256.convert(video).toString(),
+        'VideoSize': video.length,
+      });
+      server.listen((req) async {
+        final kind = req.uri.pathSegments.last;
+        requests.add(kind);
+        final bytes = kind == 'cover' ? png : video;
+        req.response.add(
+          requests.length == 1 ? List.filled(bytes.length, 0) : bytes,
+        );
+        await req.response.close();
+      });
+      final archive = Archive(root)
+        ..server = Uri.parse('http://127.0.0.1:${server.port}');
+      addTearDown(archive.http.close);
+      await archive.store(red, Stream.value(utf8.encode('Red')));
+      await archive.saveCover(archive.local[red.id]!, [1, 2, 3]);
+      final queue = DownloadQueue(archive);
+      addTearDown(queue.dispose);
+      queue.enqueue('Архив', TransferCatalog([source]));
+      final batch = queue.batches.single;
+      await queue.idle;
+      expect(batch.failed, 1);
+      expect(batch.items.single.error, contains('SHA-256'));
+      expect(await archive.local[red.id]!.cover!.readAsBytes(), [1, 2, 3]);
+      expect(await archive.local[red.id]!.video!.readAsBytes(), video);
+      queue.retry(batch);
+      await queue.idle;
+      expect(batch.ready, 1);
+      expect(await archive.local[red.id]!.cover!.readAsBytes(), png);
+      expect(await archive.local[red.id]!.video!.readAsBytes(), video);
+      expect(
+        root.listSync().where(
+          (f) => f.path.endsWith('.part') || f.path.endsWith('.bak'),
+        ),
+        isEmpty,
+      );
+      await archive.local[red.id]!.video!.delete();
+      final reopened = Archive(root)..server = archive.server;
+      addTearDown(reopened.http.close);
+      await reopened.load();
+      expect(source.transferSize(reopened.local[red.id]), video.length);
+      await reopened.download(source);
+      await reopened.download(source);
+      expect(requests, ['cover', 'video', 'cover', 'video']);
+      expect(await reopened.local[red.id]!.file!.readAsString(), 'Red');
+    },
+  );
+
+  loopbackTest(
     'archive queue verifies bytes, continues on failure, retries only missing files',
     () async {
       final root = await Directory.systemTemp.createTemp('mb-retries-');
@@ -215,6 +278,47 @@ void main() {
       expect(root.listSync(), isEmpty);
     },
   );
+
+  testWidgets('phone can sync only extras when all audio is local', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(320, 640);
+    addTearDown(tester.view.reset);
+    final archive = Archive(Directory.systemTemp)..local[red.id] = red;
+    addTearDown(archive.http.close);
+    final offered = Song.parse({
+      ...red.toJson(),
+      'VideoHash': 'a' * 64,
+      'VideoSize': 1024,
+      'CoverHash': 'b' * 64,
+      'CoverSize': 32,
+    });
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: musicTheme(),
+        home: Scaffold(
+          body: TransferPicker(
+            'Телефон',
+            TransferCatalog([offered]),
+            archive,
+            TransferMode.device,
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('Полная синхронизация'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Догрузить: 1'), findsOneWidget);
+    expect(find.textContaining('Обновить обложку'), findsOneWidget);
+    expect(find.textContaining('Догрузить видео'), findsOneWidget);
+    expect(
+      tester
+          .widget<FilledButton>(find.widgetWithText(FilledButton, 'Скачать'))
+          .onPressed,
+      isNotNull,
+    );
+  });
 
   for (final width in [320.0, 1080.0]) {
     testWidgets('select full library or combine playlist with tag at $width', (

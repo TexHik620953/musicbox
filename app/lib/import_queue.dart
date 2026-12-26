@@ -114,7 +114,7 @@ extension ImportQueue on DownloadQueue {
     if (match != null) {
       final local = archive.local[match.id];
       item.source = local == null ? 'Домашний архив' : 'На устройстве';
-      if (local == null) {
+      if (local == null || match.missing(local).isNotEmpty) {
         await _transfer(batch, item, match);
       }
       song = archive.local[match.id]!;

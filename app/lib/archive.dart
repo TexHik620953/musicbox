@@ -37,6 +37,44 @@ enum LabelKind {
   bool isEdited(Song song) => this == artist ? song.edited : song.tagsEdited;
 }
 
+/// Each file has its own checksum; the track ID always identifies the audio.
+enum Attachment {
+  cover('Cover', 'Обложка', 8 << 20),
+  video('Video', 'Видео', 1 << 30);
+
+  const Attachment(this.field, this.label, this.limit);
+  final String field, label;
+  final int limit;
+  File? file(Song? song) => this == cover ? song?.cover : song?.video;
+  File path(File audio, String id) => this == cover
+      ? File('${audio.path}.cover')
+      : File('${audio.parent.path}/$id.video.mkv');
+}
+
+class AttachmentInfo {
+  final String hash;
+  final int size;
+  const AttachmentInfo(this.hash, this.size);
+
+  static AttachmentInfo? parse(Map data, Attachment kind) {
+    final hash = data['${kind.field}Hash'], size = data['${kind.field}Size'];
+    if (hash == null && size == null) return null;
+    if (hash is! String ||
+        !RegExp(r'^[0-9a-f]{64}$').hasMatch(hash) ||
+        size is! int ||
+        size <= 0 ||
+        size > kind.limit) {
+      throw FormatException('${kind.label}: неверные данные файла');
+    }
+    return AttachmentInfo(hash, size);
+  }
+
+  Map<String, dynamic> fields(Attachment kind) => {
+    '${kind.field}Hash': hash,
+    '${kind.field}Size': size,
+  };
+}
+
 class Song {
   final String id, name, title, album;
   final List<String> artists;
@@ -46,6 +84,23 @@ class Song {
   String get artist => artists.join(' • ');
   final File? file, cover, video;
   final int? size;
+  final Map<Attachment, AttachmentInfo> attachments;
+
+  Iterable<Attachment> missing(Song? local) => attachments.keys.where(
+    (kind) =>
+        kind.file(local) == null ||
+        kind == Attachment.cover &&
+            local?.attachments[kind]?.hash != attachments[kind]!.hash,
+  );
+  bool needsTransfer(Song? local) => local == null || missing(local).isNotEmpty;
+  int? transferSize(Song? local) {
+    final audioBytes = local == null ? size : 0;
+    if (audioBytes == null) return null;
+    return missing(
+      local,
+    ).fold<int>(audioBytes, (n, kind) => n + attachments[kind]!.size);
+  }
+
   Song(
     this.id,
     this.name,
@@ -59,6 +114,7 @@ class Song {
     this.tagsEdited = false,
     this.size,
     this.video,
+    this.attachments = const {},
   ]);
   factory Song.parse(Map m, [File? file]) {
     final String id = m['ID'], name = m['Name'];
@@ -86,9 +142,14 @@ class Song {
       file != null && m['Video'] == true
           ? File('${file.parent.path}/$id.video.mkv')
           : null,
+      {
+        for (final kind in Attachment.values)
+          if (file == null || m[kind.field] == true)
+            kind: ?AttachmentInfo.parse(m, kind),
+      },
     );
   }
-  Map<String, dynamic> toJson() => {
+  Map<String, dynamic> toJson({bool includeAttachments = true}) => {
     'ID': id,
     'Name': name,
     'Title': title,
@@ -97,8 +158,10 @@ class Song {
     'Edited': edited,
     'Tags': tags,
     'TagsEdited': tagsEdited,
-    'Cover': cover != null,
-    if (video != null) 'Video': true,
+    'Cover': includeAttachments && cover != null,
+    if (includeAttachments && video != null) 'Video': true,
+    if (includeAttachments)
+      for (final entry in attachments.entries) ...entry.value.fields(entry.key),
     'Album': album,
     'Size': ?size,
   };
@@ -208,7 +271,7 @@ Future<(Song, Service?)> _indexSong(
   final meta = File('${path.parent.path}/${song.id}.json');
   final record = <String, dynamic>{
     ...?previous,
-    ...song.toJson(),
+    ...song.toJson(includeAttachments: false),
     'Cover': false,
     'Size': await path.length(),
   };
@@ -217,9 +280,17 @@ Future<(Song, Service?)> _indexSong(
     try {
       final data = readMetadata(path, getImage: true);
       final pic = data.pictures.firstOrNull?.bytes;
-      if (pic != null && pic.length <= 8 * 1024 * 1024) {
+      if (pic != null &&
+          pic.isNotEmpty &&
+          pic.length <= Attachment.cover.limit) {
         File('${path.path}.cover').writeAsBytesSync(pic);
         record['Cover'] = true;
+        record.addAll(
+          AttachmentInfo(
+            sha256.convert(pic).toString(),
+            pic.length,
+          ).fields(Attachment.cover),
+        );
       }
       for (final entry in {'Title': data.title, 'Album': data.album}.entries) {
         if (entry.key == 'Title' && catalogMetadata) continue;
@@ -398,6 +469,67 @@ class Archive {
       a.entries.every((e) => setEquals(e.value, b[e.key]));
 
   File audio(Song s) => File('${dir.path}/${s.id}.${s.name.split('.').last}');
+
+  // v1.0.0 recorded presence only. Cache checksums on first open, preserving
+  // pending offline edits. Background uploads must never rewrite this JSON.
+  Future<void> _checkAttachments(
+    Map<String, dynamic> data,
+    Song song,
+    File audio, {
+    File? metadata,
+  }) async {
+    var changed = false;
+    for (final kind in Attachment.values) {
+      if (data[kind.field] != true) continue;
+      final file = kind.path(audio, song.id);
+      final stat = await file.stat();
+      if (stat.type != FileSystemEntityType.file ||
+          stat.size <= 0 ||
+          stat.size > kind.limit ||
+          await FileSystemEntity.isLink(file.path)) {
+        data[kind.field] = false;
+        data.remove('${kind.field}Hash');
+        data.remove('${kind.field}Size');
+      } else if (song.attachments[kind]?.size != stat.size) {
+        try {
+          final hash = await Isolate.run(() => digest(file));
+          data.addAll(AttachmentInfo(hash, stat.size).fields(kind));
+          changed = true;
+        } on FileSystemException {
+          data[kind.field] = false;
+        }
+      }
+    }
+    if (changed && metadata != null) {
+      try {
+        await _writeTags(metadata, data);
+      } on FileSystemException {
+        // Read-only libraries can still be shared.
+      }
+    }
+  }
+
+  // Files can disappear while the app is open, e.g. on removable storage.
+  // Recheck the advertised files before deciding that a sync has no work.
+  Future<void> checkLocalFiles(Iterable<Song> offered) async {
+    for (final source in offered) {
+      final song = local[source.id];
+      if (song == null || song.file == null || source.attachments.isEmpty) {
+        continue;
+      }
+      final data = song.toJson();
+      await _checkAttachments(data, song, song.file!);
+      if (local[source.id] == song &&
+          Attachment.values.any(
+            (kind) =>
+                (kind.file(song) != null) != (data[kind.field] == true) ||
+                song.attachments[kind]?.hash != data['${kind.field}Hash'],
+          )) {
+        local[source.id] = Song.parse(data, song.file);
+      }
+    }
+  }
+
   Future<void> load() async {
     if (await listsFile.exists()) {
       final Map lists = jsonDecode(await listsFile.readAsString());
@@ -419,10 +551,7 @@ class Archive {
         final stat = await path.stat();
         if (stat.type == FileSystemEntityType.file) {
           m['Size'] = stat.size;
-          if (m['Video'] == true &&
-              !await File('${dir.path}/${song.id}.video.mkv').exists()) {
-            m.remove('Video');
-          }
+          await _checkAttachments(m, song, path, metadata: f);
           for (final kind in LabelKind.values) {
             if (m[kind.pending] == true) {
               _pending.add((song.id, kind));
@@ -562,73 +691,108 @@ class Archive {
     return local[id] ?? remote[id] ?? current;
   }
 
-  // Keep the original audio and its content ID intact. The sidecar uses the
-  // same path as artwork extracted from embedded tags.
-  Future<Song> saveCover(Song song, List<int> bytes) async {
-    final file = File('${song.file!.path}.cover');
-    final tmp = File('${file.path}.part');
-    try {
-      await tmp.writeAsBytes(bytes, flush: true);
-      final current = local[song.id];
-      if (current == null ||
-          current.file?.path != song.file!.path ||
-          current.cover != null ||
-          file.existsSync()) {
-        return current ?? song;
-      }
-      tmp.renameSync(file.path);
-      final updated = Song.parse({
-        ...current.toJson(),
-        'Cover': true,
-      }, current.file);
-      try {
-        await _writeLocalSong(updated);
-      } on FileSystemException {
-        await file.delete();
-        rethrow;
-      }
-      return local[song.id] = updated;
-    } finally {
-      if (await tmp.exists()) await tmp.delete();
-    }
-  }
+  Future<Song> saveCover(Song song, List<int> bytes) => _saveAttachment(
+    song,
+    Attachment.cover,
+    (temp) => temp.writeAsBytes(bytes, flush: true),
+  );
 
-  // Video is a local companion to the original audio. A failed conversion
-  // must not remove the song or change its content ID.
-  Future<Song> saveVideo(Song song, Future<void> Function(File) write) async {
-    final video = File('${dir.path}/${song.id}.video.mkv');
-    if (song.video != null || await video.exists()) return song;
-    final temp = File('${video.path}.part');
+  Future<Song> saveVideo(Song song, Future<void> Function(File) write) =>
+      _saveAttachment(song, Attachment.video, write);
+
+  Future<Song> _saveAttachment(
+    Song song,
+    Attachment kind,
+    Future<void> Function(File) write, {
+    AttachmentInfo? expected,
+  }) async {
+    final target = kind.path(song.file!, song.id);
+    final replace =
+        expected != null && kind == Attachment.cover && song.cover != null;
+    final temp = File('${target.path}.part');
     try {
       await write(temp);
-      if (await temp.length() == 0) return song;
+      final length = await temp.length();
+      if (length == 0 ||
+          length > kind.limit ||
+          expected != null && length != expected.size) {
+        throw FormatException('${kind.label}: неверный размер файла');
+      }
+      final info = AttachmentInfo(
+        await Isolate.run(() => digest(temp)),
+        length,
+      );
+      if (expected != null && expected.hash != info.hash) {
+        throw FormatException('${kind.label}: ошибка проверки SHA-256');
+      }
       final current = local[song.id];
       if (current == null ||
           current.file?.path != song.file?.path ||
-          current.video != null ||
-          video.existsSync()) {
+          !replace && (kind.file(current) != null || target.existsSync())) {
         return current ?? song;
       }
-      temp.renameSync(video.path);
+      // Only a verified cover from an explicitly selected source can replace
+      // a local file. Keep a rollback copy until the catalog is committed.
+      final backup = File('${target.path}.bak');
+      if (replace) await target.copy(backup.path);
       final updated = Song.parse({
         ...current.toJson(),
-        'Video': true,
+        kind.field: true,
+        ...info.fields(kind),
       }, current.file);
       try {
+        await temp.rename(target.path);
         await _writeLocalSong(updated);
       } on FileSystemException {
-        await video.delete();
+        if (replace) {
+          await backup.rename(target.path);
+        } else if (await target.exists()) {
+          await target.delete();
+        }
         rethrow;
       }
-      return local[song.id] = updated;
+      local[song.id] = updated;
+      if (replace) await backup.delete();
+      return updated;
     } finally {
       if (await temp.exists()) await temp.delete();
+    }
+  }
+
+  Future<void> storeAttachment(
+    Song source,
+    Attachment kind,
+    Stream<List<int>> bytes, {
+    void Function()? onVerify,
+  }) async {
+    final expected = source.attachments[kind]!;
+    final saved = await _saveAttachment(local[source.id]!, kind, (temp) async {
+      var received = 0;
+      final sink = temp.openWrite();
+      try {
+        await sink.addStream(
+          bytes.map((chunk) {
+            received += chunk.length;
+            if (received > expected.size) {
+              throw FormatException('${kind.label}: превышен размер файла');
+            }
+            return chunk;
+          }),
+        );
+      } finally {
+        await sink.close();
+      }
+      onVerify?.call();
+    }, expected: expected);
+    if (kind.file(saved) == null) {
+      throw FormatException('${kind.label}: не удалось сохранить файл');
     }
   }
 
   Future<HttpClientResponse> request(
     String route, {
     Song? upload,
+    Attachment? attachment,
     Object? body,
     HttpClient? client,
   }) async {
@@ -639,7 +803,11 @@ class Archive {
     }
     final url = base.replace(
       path: route,
-      queryParameters: upload == null ? {} : {'name': upload.name},
+      queryParameters: upload == null
+          ? {}
+          : attachment == null
+          ? {'name': upload.name}
+          : {'sha256': upload.attachments[attachment]!.hash},
     );
     final req = await (client ?? http).openUrl(
       upload == null && body == null ? 'GET' : 'PUT',
@@ -652,8 +820,9 @@ class Archive {
       req.add(utf8.encode(jsonEncode(body)));
     }
     if (upload != null) {
-      req.contentLength = await upload.file!.length();
-      await req.addStream(upload.file!.openRead());
+      final file = attachment == null ? upload.file! : attachment.file(upload)!;
+      req.contentLength = await file.length();
+      await req.addStream(file.openRead());
     }
     final res = await req.close();
     if (res.statusCode < 200 || res.statusCode >= 300) {
@@ -738,21 +907,81 @@ class Archive {
     }
   }
 
-  Future<void> sync() async {
-    if (server == null) {
-      return;
-    }
-    final data = await utf8.decoder.bind(await request('/tracks')).join();
+  Future<bool> refreshRemote() async {
+    final response = await request('/tracks');
+    final data = await utf8.decoder.bind(response).join();
     final songs = (jsonDecode(data) as List).map((m) => Song.parse(m)).toList();
     remote
       ..clear()
       ..addEntries(songs.map((s) => MapEntry(s.id, s)));
+    return response.headers.value('x-musicbox-attachments') == '1';
+  }
+
+  Future<bool> _pushFiles(
+    Song song,
+    bool supportsAttachments, {
+    Future<bool> Function()? stillEnabled,
+  }) async {
+    final route = '/tracks/${song.id}';
+    if (!remote.containsKey(song.id)) {
+      if (stillEnabled != null && !await stillEnabled()) return false;
+      await (await request(route, upload: song)).drain();
+      remote[song.id] = Song.parse(song.toJson(includeAttachments: false));
+    }
+    if (supportsAttachments) {
+      for (final entry in song.attachments.entries) {
+        final kind = entry.key;
+        final other = remote[song.id]!;
+        if (other.attachments.containsKey(kind)) continue;
+        final file = kind.file(song);
+        if (file == null || !await file.exists()) continue;
+        if (stillEnabled != null && !await stillEnabled()) return false;
+        await (await request(
+          '$route/${kind.name}',
+          upload: song,
+          attachment: kind,
+        )).drain();
+        remote[song.id] = Song.parse({
+          ...other.toJson(),
+          ...entry.value.fields(kind),
+        });
+      }
+    }
+    return true;
+  }
+
+  Future<void> uploadInBackground({
+    Future<bool> Function()? stillEnabled,
+  }) async {
+    final supported = await refreshRemote();
+    await for (final file in dir.list(followLinks: false)) {
+      if (file is! File ||
+          !RegExp(
+            r'^[a-f0-9]{64}\.json$',
+          ).hasMatch(file.uri.pathSegments.last)) {
+        continue;
+      }
+      final data = jsonDecode(await file.readAsString());
+      final song = Song.parse(data);
+      final path = audio(song);
+      if (!await path.exists()) continue;
+      if (supported) await _checkAttachments(data, song, path);
+      if (!await _pushFiles(
+        Song.parse(data, path),
+        supported,
+        stillEnabled: stillEnabled,
+      )) {
+        return;
+      }
+    }
+  }
+
+  Future<void> sync() async {
+    if (server == null) return;
+    final supported = await refreshRemote();
     for (final s in local.values.toList()) {
       final other = remote[s.id];
-      if (other == null) {
-        await (await request('/tracks/${s.id}', upload: s)).drain();
-        remote[s.id] = Song.parse(s.toJson());
-      }
+      await _pushFiles(s, supported);
       for (final kind in LabelKind.values) {
         final edited = kind.isEdited(s);
         final additions = _sourceAdds[s.id];
@@ -795,6 +1024,46 @@ class Archive {
     return response.timeout(const Duration(seconds: 30));
   }
 
-  Future<void> download(Song s) async =>
-      store(s, await openDownload(s, http, (_) {}));
+  Future<Stream<List<int>>> openAttachment(
+    Song song,
+    Attachment kind,
+    HttpClient client,
+  ) async {
+    final response = await request(
+      '/tracks/${song.id}/${kind.name}',
+      client: client,
+    ).timeout(const Duration(seconds: 30));
+    return response.timeout(const Duration(seconds: 30));
+  }
+
+  // Re-evaluate after every transfer: the audio may contain its own artwork,
+  // or an earlier attempt may have committed only part of the selection.
+  Future<void> receiveSong(
+    Song song,
+    Future<Stream<List<int>>> Function(Attachment?) open, {
+    void Function()? onVerify,
+    void Function(Attachment)? onSaved,
+  }) async {
+    if (!local.containsKey(song.id)) {
+      await store(song, await open(null), onVerify: onVerify);
+    }
+    Exception? failure;
+    for (final kind in song.missing(local[song.id])) {
+      try {
+        await storeAttachment(song, kind, await open(kind), onVerify: onVerify);
+        onSaved?.call(kind);
+      } on Exception catch (error) {
+        // A broken thumbnail must not prevent the video from arriving.
+        failure ??= error;
+      }
+    }
+    if (failure != null) throw failure;
+  }
+
+  Future<void> download(Song s) => receiveSong(
+    s,
+    (kind) => kind == null
+        ? openDownload(s, http, (_) {})
+        : openAttachment(s, kind, http),
+  );
 }

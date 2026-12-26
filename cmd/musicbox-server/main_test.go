@@ -41,6 +41,26 @@ func TestArchive(t *testing.T) {
 	call("PUT", path+"?name=test.mp3", "wrong", 422)
 	call("PUT", path+"?name=test.mp3", data, 201)
 	call("PUT", path+"?name=duplicate.mp3", data, 204)
+	for _, kind := range []string{"cover", "video"} {
+		route := path + "/" + kind
+		hash := fmt.Sprintf("%x", sha256.Sum256([]byte(kind)))
+		upload := route + "?sha256=" + hash
+		call("GET", route, "", 404)
+		call("PUT", "/tracks/"+strings.Repeat("0", 64)+"/"+kind+"?sha256="+hash, kind, 404)
+		call("PUT", upload, "corrupted", 422)
+		call("GET", route, "", 404)
+		call("PUT", upload, kind, 201)
+		call("PUT", upload, kind, 204)
+		call("PUT", route+"?sha256="+strings.TrimPrefix(path, "/tracks/"), data, 409)
+		if got := call("GET", route, "", 200); got != kind {
+			t.Fatal(got)
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest("GET", route, nil))
+		if w.Code != 401 {
+			t.Fatal(w.Code)
+		}
+	}
 	call("PUT", path+"/artists", `["Рома"," Ира ", "ИРА"]`, 204)
 	call("PUT", path+"/tags", `["Рок"," Ночной   город ","рок"]`, 204)
 	call("PUT", path+"/tags", `null`, 400)
@@ -54,6 +74,9 @@ func TestArchive(t *testing.T) {
 	}
 	if call("GET", path, "", 200) != data {
 		t.Fatal("download mismatch")
+	}
+	if tracks[0].VideoSize != 5 || tracks[0].CoverSize != 5 || tracks[0].CoverHash == tracks[0].VideoHash {
+		t.Fatal(tracks)
 	}
 	if !tracks[0].Edited || strings.Join(tracks[0].Artists, ";") != "Рома;Ира" {
 		t.Fatal(tracks)

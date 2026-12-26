@@ -50,7 +50,7 @@ Future<List<InternetAddress>> lanAddresses() async =>
       type: InternetAddressType.IPv4,
     )).expand((nic) => nic.addresses).where(_lan).toList();
 
-/// A snapshot restricted to the audio files this sender is offering.
+/// A snapshot restricted to the selected tracks and their companion files.
 class TransferCatalog {
   final List<Song> songs;
   final Map<String, Set<String>> playlists;
@@ -131,7 +131,13 @@ class Share {
     if (!_lan(address) || songs.isEmpty || songs.any((s) => s.file == null)) {
       throw ArgumentError('Нужны локальные файлы и адрес LAN');
     }
-    final files = {for (final s in songs) '/tracks/${s.id}': s.file!};
+    final files = {
+      for (final s in songs) ...{
+        '/tracks/${s.id}': s.file!,
+        for (final kind in s.attachments.keys)
+          '/tracks/${s.id}/${kind.name}': ?kind.file(s),
+      },
+    };
     final catalog = TransferCatalog(
       songs,
       playlist: playlist,
@@ -275,15 +281,20 @@ class Peer {
   Future<Stream<List<int>>> track(Song song, void Function(int) onLength) =>
       _get('/tracks/${song.id}', onLength: onLength);
 
+  Future<Stream<List<int>>> attachment(Song song, Attachment kind) =>
+      _get('/tracks/${song.id}/${kind.name}');
+
   Future<void> receive(
     Archive archive,
     List<Song> songs,
     String? playlist,
   ) async {
     for (final song in songs) {
-      if (!archive.local.containsKey(song.id)) {
-        await archive.store(song, await _get('/tracks/${song.id}'));
-      }
+      await archive.receiveSong(
+        song,
+        (kind) =>
+            kind == null ? _get('/tracks/${song.id}') : attachment(song, kind),
+      );
     }
     if (playlist != null && playlist.trim().isNotEmpty) {
       await archive.addToPlaylist(playlist, songs);

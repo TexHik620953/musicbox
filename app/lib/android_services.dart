@@ -18,33 +18,7 @@ const _storage = FlutterSecureStorage();
 Future<void> uploadMissing(
   Archive archive, {
   Future<bool> Function()? stillEnabled,
-}) async {
-  final payload = await utf8.decoder
-      .bind(await archive.request('/tracks'))
-      .join();
-  final ids = (jsonDecode(payload) as List).map((e) => e['ID']).toSet();
-  await for (final file in archive.dir.list()) {
-    if (file is! File ||
-        !RegExp(r'^[a-f0-9]{64}\.json$').hasMatch(file.uri.pathSegments.last)) {
-      continue;
-    }
-    final song = Song.parse(jsonDecode(await file.readAsString()));
-    if (ids.contains(song.id)) {
-      continue;
-    }
-    final audio = archive.audio(song);
-    if (!await audio.exists()) {
-      continue;
-    }
-    if (stillEnabled != null && !await stillEnabled()) {
-      return;
-    }
-    await (await archive.request(
-      '/tracks/${song.id}',
-      upload: Song.parse(song.toJson(), audio),
-    )).drain();
-  }
-}
+}) => archive.uploadInBackground(stillEnabled: stillEnabled);
 
 @pragma('vm:entry-point')
 void archiveWorker() {

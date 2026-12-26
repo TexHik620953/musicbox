@@ -282,6 +282,7 @@ class TrackRow extends StatelessWidget {
   final int index;
   final bool active, favorite, busy;
   final VoidCallback onTap, onFavorite;
+  final VoidCallback? onDownloadExtras;
   final ValueChanged<String> onAction;
   final ValueChanged<String> onTag;
   const TrackRow(
@@ -294,6 +295,7 @@ class TrackRow extends StatelessWidget {
     required this.canDownload,
     required this.onTap,
     required this.onFavorite,
+    this.onDownloadExtras,
     required this.onAction,
     required this.onTag,
   });
@@ -422,8 +424,14 @@ class TrackRow extends StatelessWidget {
             PopupMenuButton<String>(
               tooltip: 'Действия с треком',
               enabled: !busy,
-              onSelected: onAction,
+              onSelected: (value) =>
+                  value == 'extras' ? onDownloadExtras!() : onAction(value),
               itemBuilder: (_) => [
+                if (onDownloadExtras != null)
+                  const PopupMenuItem(
+                    value: 'extras',
+                    child: Text('Догрузить файлы из архива'),
+                  ),
                 const PopupMenuItem(
                   value: 'tags',
                   child: Text('Изменить теги'),

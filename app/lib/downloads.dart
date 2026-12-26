@@ -43,10 +43,13 @@ class DownloadItem {
   String? usedBrowser;
   bool needsVerification = false;
   bool browserError = false;
-  DownloadItem(this.song, bool local)
+  DownloadItem(Song source, Song? local)
     : entry = null,
-      total = song!.size,
-      state = local ? DownloadState.local : DownloadState.queued;
+      song = source,
+      total = source.transferSize(local),
+      state = source.needsTransfer(local)
+          ? DownloadState.queued
+          : DownloadState.local;
   DownloadItem._import(ImportEntry request)
     : entry = request,
       state = DownloadState.queued;
@@ -157,7 +160,7 @@ class DownloadQueue extends ChangeNotifier {
     if (_disposed || selection.songs.isEmpty) return;
     final items = [
       for (final song in selection.songs)
-        DownloadItem(song, archive.local.containsKey(song.id)),
+        DownloadItem(song, archive.local[song.id]),
     ];
     batches.add(
       DownloadBatch._(
@@ -281,7 +284,8 @@ class DownloadQueue extends ChangeNotifier {
           }
           batch._cursor++;
           if (item.state != DownloadState.queued) continue;
-          if (item.entry == null && archive.local.containsKey(item.song!.id)) {
+          if (item.entry == null &&
+              !item.song!.needsTransfer(archive.local[item.song!.id])) {
             item.state = DownloadState.local;
             continue;
           }
@@ -290,8 +294,9 @@ class DownloadQueue extends ChangeNotifier {
         if (_disposed) break;
         try {
           if (batch.playlists.isNotEmpty) {
+            // Even if a clip fails, a verified audio file can be played.
             final ready = batch.items
-                .where((i) => i.ready)
+                .where((i) => archive.local.containsKey(i.song!.id))
                 .map((i) => i.song!.id)
                 .toSet();
             await archive.mergePlaylists(
@@ -360,13 +365,17 @@ class DownloadQueue extends ChangeNotifier {
     DownloadItem item,
     Song song,
   ) async {
-    void setLength(int n) => item.total = n;
-    late final Stream<List<int>> data;
+    void setLength(int n) => item.total =
+        n +
+        song.attachments.values.fold<int>(0, (sum, info) => sum + info.size);
+    late final Future<Stream<List<int>>> Function(Attachment?) open;
     final connect = batch._connect;
     if (connect != null) {
       final peer = connect();
       _disconnect = peer.close;
-      data = await peer.track(song, setLength);
+      open = (kind) => kind == null
+          ? peer.track(song, setLength)
+          : peer.attachment(song, kind);
     } else {
       if (archive.server != batch._server) {
         throw const FormatException('Подключите исходный домашний архив');
@@ -374,12 +383,30 @@ class DownloadQueue extends ChangeNotifier {
       final client = HttpClient()
         ..connectionTimeout = const Duration(seconds: 10);
       _disconnect = () => client.close(force: true);
-      data = await archive.openDownload(song, client, setLength);
+      open = (kind) => kind == null
+          ? archive.openDownload(song, client, setLength)
+          : archive.openAttachment(song, kind, client);
     }
-    _notify();
-    await archive.store(
+    item.total = song.transferSize(archive.local[song.id]);
+    await archive.receiveSong(
       song,
-      _meter(item, data),
+      (kind) async {
+        _check(item);
+        item.state = DownloadState.receiving;
+        if (kind != null) {
+          item.source = kind.label;
+          item.total =
+              item.received + song.transferSize(archive.local[song.id])!;
+        }
+        _notify();
+        _check(item);
+        return _meter(item, await open(kind));
+      },
+      onSaved: (kind) {
+        item.source = null;
+        if (kind == Attachment.cover) item.coverStatus = 'Обложка сохранена';
+        if (kind == Attachment.video) item.videoStatus = 'С видео';
+      },
       onVerify: () {
         _check(item);
         item.state = DownloadState.verifying;
@@ -396,7 +423,7 @@ class DownloadQueue extends ChangeNotifier {
 
   Stream<List<int>> _meter(DownloadItem item, Stream<List<int>> data) async* {
     final watch = Stopwatch()..start();
-    var previous = 0;
+    var previous = item.received;
     await for (final chunk in data) {
       _check(item);
       while (paused) {

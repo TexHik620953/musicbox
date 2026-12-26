@@ -34,7 +34,7 @@ class SettingsPage extends StatelessWidget {
     final screen = MediaQuery.sizeOf(context);
     final size = archive.local.values.fold<int>(
       0,
-      (sum, s) => sum + (s.size ?? 0),
+      (sum, s) => sum + (s.transferSize(null) ?? 0),
     );
     return ListView(
       padding: const EdgeInsets.symmetric(vertical: 12),

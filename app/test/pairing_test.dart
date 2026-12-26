@@ -2,6 +2,7 @@ import 'dart:io';
 import 'dart:async';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:musicbox/archive.dart';
+import 'package:musicbox/downloads.dart';
 import 'package:musicbox/peer.dart';
 
 void main() {
@@ -85,6 +86,10 @@ void main() {
 
       final first = await start(a), second = await start(b);
       final track = a.local.values.single;
+      final png = await File('assets/musicbox.png').readAsBytes();
+      await a.saveCover(track, png);
+      await a.saveVideo(track, (temp) => temp.writeAsString('clip'));
+      await b.editTags(b.local.values.single, ['Мои теги']);
       await a.addToPlaylist('На телефоне', [track]);
       a.playlists['Только на сервере'] = {'e' * 64};
       a.playlists['На телефоне']!.add('e' * 64);
@@ -99,6 +104,35 @@ void main() {
       final catalog = await client.preview();
       expect(catalog.songs.single.name, 'tone.wav');
       expect(catalog.songs.single.size, 4);
+      final offered = catalog.songs.single;
+      expect(offered.video, isNull);
+      expect(offered.cover, isNull);
+      expect(offered.transferSize(b.local[track.id]), png.length + 4);
+      final queue = DownloadQueue(b);
+      addTearDown(queue.dispose);
+      // No audio endpoint is available. Both devices already had the track.
+      await track.file!.delete();
+      queue.enqueue(
+        'Телефон',
+        catalog,
+        connect: () => second.connect(first.self!.id),
+      );
+      await queue.idle;
+      expect(queue.batches.single.items.single.error, isNull);
+      expect(queue.batches.single.bytes, png.length + 4);
+      final saved = b.local[track.id]!;
+      expect(await saved.file!.readAsString(), 'test');
+      expect(await saved.cover!.readAsBytes(), png);
+      expect(await saved.video!.readAsString(), 'clip');
+      expect(saved.tags, ['Мои теги']);
+      expect(b.playlists['На телефоне'], {track.id});
+      queue.enqueue(
+        'Повтор',
+        catalog,
+        connect: () => fail('duplicate transfer'),
+      );
+      await queue.idle;
+      expect(queue.batches.last.items.single.state, DownloadState.local);
       expect(catalog.playlists, {
         'На телефоне': {track.id},
       });

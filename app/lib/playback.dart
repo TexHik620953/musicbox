@@ -299,6 +299,20 @@ class Playback extends ChangeNotifier {
   }
 }
 
+// A synchronized cover can change without its file path changing. Include
+// the content hash in Flutter's image cache key, including resized variants.
+class _CoverImage extends FileImage {
+  final String? hash;
+  const _CoverImage(super.file, this.hash);
+  @override
+  bool operator ==(Object other) =>
+      other is _CoverImage &&
+      other.file.path == file.path &&
+      other.hash == hash;
+  @override
+  int get hashCode => Object.hash(file.path, hash);
+}
+
 class Cover extends StatelessWidget {
   final Song song;
   final double size;
@@ -329,10 +343,15 @@ class Cover extends StatelessWidget {
         dimension: size,
         child: song.cover == null
             ? fallback
-            : Image.file(
-                song.cover!,
+            : Image(
+                image: ResizeImage(
+                  _CoverImage(
+                    song.cover!,
+                    song.attachments[Attachment.cover]?.hash,
+                  ),
+                  width: (size * 2).ceil(),
+                ),
                 fit: BoxFit.cover,
-                cacheWidth: (size * 2).ceil(),
                 errorBuilder: (_, _, _) => fallback,
               ),
       ),

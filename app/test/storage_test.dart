@@ -121,6 +121,29 @@ void main() {
     },
   );
 
+  test('v1.0.0 clips and covers acquire hashes without losing edits', () async {
+    final metadata = File(p.join(source.path, '$id.json'));
+    final legacy = jsonDecode(await metadata.readAsString()) as Map;
+    legacy.remove('CoverHash');
+    legacy.remove('CoverSize');
+    legacy['Video'] = true;
+    legacy['TagsPending'] = true;
+    await metadata.writeAsString(jsonEncode(legacy));
+    final clip = await File(
+      p.join(source.path, '$id.video.mkv'),
+    ).writeAsString('video');
+    final reopened = Archive(source);
+    addTearDown(reopened.http.close);
+    await reopened.load();
+    final song = reopened.local[id]!;
+    expect(song.attachments[Attachment.video]!.hash, await digest(clip));
+    expect(song.attachments[Attachment.cover]!.hash, await digest(song.cover!));
+    final record = jsonDecode(await metadata.readAsString());
+    expect(record['TagsPending'], true);
+    expect(record['VideoSize'], 5);
+    expect(record['CoverSize'], 3);
+  });
+
   test('missing drive does not silently create a new library', () async {
     await storage.move(archive, target, progress: progress);
     final renamed = await target.rename(p.join(root.path, 'moved'));

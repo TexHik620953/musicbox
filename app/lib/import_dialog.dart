@@ -529,7 +529,7 @@ class _PreviewState extends State<ImportPreview> {
                         ),
                         if (archive.server != null)
                           const Text(
-                            'Новые аудиофайлы и плейлист попадут в архив.',
+                            'Музыка, обложки, видео и плейлист попадут в архив.',
                           ),
                         Wrap(
                           alignment: WrapAlignment.spaceBetween,

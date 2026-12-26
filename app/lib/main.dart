@@ -213,16 +213,22 @@ class _LibraryState extends State<Library> {
   }
 
   Future<void> downloadCollection(List<Song> songs, String label) async {
-    final missing = songs.where((s) => s.file == null).toList();
+    final missing = songs
+        .map((s) => a.remote[s.id] ?? s)
+        .where((s) => s.needsTransfer(a.local[s.id]))
+        .toList();
     if (missing.isEmpty) {
       return;
     }
+    final extraOnly = missing.where((s) => a.local.containsKey(s.id)).length;
     final yes = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: Text('Скачать «$label»?'),
         content: Text(
-          'Будет скачано треков: ${missing.length}. Учитываются текущие фильтры и поиск. Локальные копии останутся на устройстве.',
+          'Будет скачано треков: ${missing.length - extraOnly}. '
+          '${extraOnly > 0 ? 'Догрузить видео или обновить обложку: $extraOnly. ' : ''}'
+          'Учитываются текущие фильтры и поиск. Локальная музыка останется на устройстве.',
         ),
         actions: [
           TextButton(
@@ -636,7 +642,7 @@ class _LibraryState extends State<Library> {
                     ),
                     const SizedBox(height: 18),
                     Text(
-                      'В архив отправятся все локальные треки, теги, плейлисты и избранное.${enableWorker ? '' : ' Ключ хранится до выхода.'}',
+                      'В архив отправятся все локальные треки, обложки, видео, теги, плейлисты и избранное.${enableWorker ? '' : ' Ключ хранится до выхода.'}',
                       style: Theme.of(
                         ctx,
                       ).textTheme.bodySmall?.copyWith(height: 1.5),
@@ -647,7 +653,7 @@ class _LibraryState extends State<Library> {
                         contentPadding: EdgeInsets.zero,
                         title: const Text('Фоновая отправка'),
                         subtitle: const Text(
-                          'Сохранить ключ в защищённом хранилище. Отправлять новые треки через сеть без тарификации.',
+                          'Сохранить ключ в защищённом хранилище. Отправлять музыку, обложки и видео через сеть без тарификации.',
                         ),
                         value: enableWorker,
                         onChanged: (v) => update(() => enableWorker = v),
@@ -827,7 +833,12 @@ class _LibraryState extends State<Library> {
         .toList();
     final groupTitle = selected?.label ?? playlist;
     final canDownload =
-        !browse && groupTitle != null && songs.any((s) => s.file == null);
+        !offline &&
+        !browse &&
+        groupTitle != null &&
+        songs.any(
+          (s) => s.file == null || a.remote[s.id]?.needsTransfer(s) == true,
+        );
     final empty = a.local.isEmpty && a.remote.isEmpty;
     // Keep the selected group and its tracks visible above the bottom player.
     // Back returns to the full set of library filters.
@@ -998,6 +1009,12 @@ class _LibraryState extends State<Library> {
                       favorite: a.isFavorite(s),
                       busy: locked,
                       canDownload: !busy,
+                      onDownloadExtras:
+                          !offline &&
+                              here &&
+                              a.remote[s.id]?.needsTransfer(s) == true
+                          ? () => run(() => downloadCollection([s], s.title))
+                          : null,
                       onTag: (tag) => navigate(LibraryView.tags, tag),
                       onAction: (action) => trackAction(s, action),
                       onFavorite: () => run(() => toggle(Archive.favorites, s)),

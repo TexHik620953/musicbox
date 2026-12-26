@@ -12,10 +12,14 @@ Future<TransferCatalog?> pickTransfer(
   TransferCatalog catalog,
   Archive archive,
   TransferMode mode,
-) => showDialog<TransferCatalog>(
-  context: context,
-  builder: (_) => TransferPicker(title, catalog, archive, mode),
-);
+) async {
+  if (mode != TransferMode.send) await archive.checkLocalFiles(catalog.songs);
+  if (!context.mounted) return null;
+  return showDialog<TransferCatalog>(
+    context: context,
+    builder: (_) => TransferPicker(title, catalog, archive, mode),
+  );
+}
 
 class TransferPicker extends StatefulWidget {
   final String title;
@@ -44,7 +48,14 @@ class _TransferPickerState extends State<TransferPicker> {
   final selected = <String>{}, playlists = <String>{};
   final search = TextEditingController();
   late final songs = {for (final s in widget.catalog.songs) s.id: s};
-  late final local = widget.archive.local.keys.toSet();
+  late final local = sending ? <String, Song>{} : {...widget.archive.local};
+  late final sizes = {
+    for (final s in songs.values) s.id: s.transferSize(local[s.id]),
+  };
+  late final complete = {
+    for (final s in songs.values)
+      if (!s.needsTransfer(local[s.id])) s.id,
+  };
   bool get sending => widget.mode == TransferMode.send;
   bool get syncing =>
       widget.mode == TransferMode.device || widget.mode == TransferMode.archive;
@@ -72,6 +83,13 @@ class _TransferPickerState extends State<TransferPicker> {
             song.title,
             {song.id},
             details: [
+              for (final kind in song.missing(local[song.id]))
+                if (local.containsKey(song.id))
+                  kind == Attachment.cover
+                      ? 'Обновить обложку'
+                      : 'Догрузить видео'
+                else
+                  kind.label,
               if (song.artist.isNotEmpty) song.artist,
               if (song.album.isNotEmpty) song.album,
               for (final tag in song.tags) '#$tag',
@@ -156,12 +174,11 @@ class _TransferPickerState extends State<TransferPicker> {
         playlists.length == widget.catalog.playlists.length;
     final checked =
         filtered.isNotEmpty && filtered.every((c) => _checked(c) == true);
-    final missing = selected
-        .where((id) => sending || !local.contains(id))
-        .toList();
-    final size = missing.every((id) => songs[id]!.size != null)
-        ? missing.fold<int>(0, (sum, id) => sum + songs[id]!.size!)
+    final missing = selected.where((id) => !complete.contains(id)).toList();
+    final size = missing.every((id) => sizes[id] != null)
+        ? missing.fold<int>(0, (sum, id) => sum + sizes[id]!)
         : null;
+    final updates = missing.where(local.containsKey).length;
     final canStart =
         missing.isNotEmpty ||
         playlists.any(
@@ -174,14 +191,15 @@ class _TransferPickerState extends State<TransferPicker> {
     final compact = MediaQuery.sizeOf(context).width < 600;
     final pad = compact ? 14.0 : 24.0;
     final info = [
-      if (syncing) 'Все треки и плейлисты на это устройство. Без удалений.',
-      if (sending) 'Доступ только к выбранным файлам и плейлистам.',
+      if (syncing) 'Треки, обложки, видео и плейлисты. Без удалений.',
+      if (sending)
+        'Доступ к выбранным трекам, их обложкам, видео и плейлистам.',
       if (widget.mode == TransferMode.invitation)
         'Оставьте окно передачи открытым на отправителе.',
       if (!sending &&
           widget.mode != TransferMode.archive &&
           widget.archive.server != null)
-        'Новые треки также попадут в домашний архив.',
+        'Новые файлы также попадут в домашний архив.',
     ].join(' ');
     return Dialog(
       insetPadding: EdgeInsets.all(compact ? 4 : 24),
@@ -322,14 +340,16 @@ class _TransferPickerState extends State<TransferPicker> {
                             final c = filtered[index];
                             final here = sending
                                 ? 0
-                                : c.ids.where(local.contains).length;
+                                : c.ids.where(complete.contains).length;
                             final status = [
                               if (tab != 0) 'Треков: ${c.ids.length}',
                               if (here > 0)
                                 tab == 0 ? 'На устройстве' : 'Локально: $here',
                               if (c.details.isNotEmpty) c.details,
-                              if (tab == 0 && songs[c.ids.first]!.size != null)
-                                sizeLabel(songs[c.ids.first]!.size!),
+                              if (tab == 0 &&
+                                  sizes[c.ids.first] != null &&
+                                  here == 0)
+                                sizeLabel(sizes[c.ids.first]!),
                             ].join(' · ');
                             return CheckboxListTile(
                               title: Text(
@@ -374,7 +394,9 @@ class _TransferPickerState extends State<TransferPicker> {
                               ),
                               Text(
                                 [
-                                  if (!sending) 'Новых: ${missing.length}',
+                                  if (!sending && missing.length != updates)
+                                    'Новых: ${missing.length - updates}',
+                                  if (updates > 0) 'Догрузить: $updates',
                                   if (size != null) sizeLabel(size),
                                   if (playlists.isNotEmpty)
                                     'Плейлистов: ${playlists.length}',

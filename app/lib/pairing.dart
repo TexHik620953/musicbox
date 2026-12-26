@@ -323,9 +323,14 @@ class DeviceHub extends ChangeNotifier {
         );
       } else {
         final match = RegExp(
-          r'^/tracks/([0-9a-f]{64})$',
+          r'^/tracks/([0-9a-f]{64})(?:/(cover|video))?$',
         ).firstMatch(req.uri.path);
-        final file = match == null ? null : archive.local[match[1]]?.file;
+        final song = match == null ? null : archive.local[match[1]];
+        final file = switch (match?[2]) {
+          'cover' => song?.cover,
+          'video' => song?.video,
+          _ => song?.file,
+        };
         if (file == null) {
           res.statusCode = 404;
           return;

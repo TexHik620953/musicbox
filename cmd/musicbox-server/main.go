@@ -43,6 +43,10 @@ type track struct {
 	Tags                           []string
 	TagsEdited                     bool
 	Size                           int64
+	CoverHash                      string `json:",omitempty"`
+	CoverSize                      int64  `json:",omitempty"`
+	VideoHash                      string `json:",omitempty"`
+	VideoSize                      int64  `json:",omitempty"`
 }
 
 func open(c config) (*catalog, error) {
@@ -59,6 +63,7 @@ func open(c config) (*catalog, error) {
 	_, e = db.Exec(`PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;
 CREATE TABLE IF NOT EXISTS files(path TEXT PRIMARY KEY,id TEXT,size INTEGER,mtime INTEGER,name TEXT,title TEXT,artist TEXT,album TEXT);
 CREATE TABLE IF NOT EXISTS devices(name TEXT PRIMARY KEY, token_hash BLOB NOT NULL UNIQUE);
+CREATE TABLE IF NOT EXISTS attachments(track_id TEXT NOT NULL, kind TEXT NOT NULL, hash TEXT NOT NULL, size INTEGER NOT NULL, PRIMARY KEY(track_id,kind));
 CREATE INDEX IF NOT EXISTS hashes ON files(id);` + artistSchema)
 	if e != nil {
 		db.Close()
@@ -185,10 +190,14 @@ func fail(w http.ResponseWriter, e error) { log.Println(e); http.Error(w, "stora
 func (s *catalog) handler(token string) http.Handler {
 	m := http.NewServeMux()
 	m.HandleFunc("GET /tracks", func(w http.ResponseWriter, r *http.Request) {
-		rows, e := s.db.Query(`SELECT id,name,title,album,size,c.edited,
+		rows, e := s.db.Query(`SELECT f.id,name,title,album,f.size,c.edited,
 		(SELECT json_group_array(a.name ORDER BY ta.position) FROM track_artists ta JOIN artists a USING(artist_key) WHERE ta.track_id=f.id),
-		ts.edited,(SELECT json_group_array(t.name ORDER BY tt.position) FROM track_tags tt JOIN tags t USING(tag_key) WHERE tt.track_id=f.id)
-		FROM files f JOIN credits c ON c.track_id=f.id JOIN tag_sets ts ON ts.track_id=f.id GROUP BY id ORDER BY title COLLATE NOCASE`)
+		ts.edited,(SELECT json_group_array(t.name ORDER BY tt.position) FROM track_tags tt JOIN tags t USING(tag_key) WHERE tt.track_id=f.id),
+		coalesce(art.hash,''),coalesce(art.size,0),coalesce(clip.hash,''),coalesce(clip.size,0)
+		FROM files f JOIN credits c ON c.track_id=f.id JOIN tag_sets ts ON ts.track_id=f.id
+		LEFT JOIN attachments art ON art.track_id=f.id AND art.kind='cover'
+		LEFT JOIN attachments clip ON clip.track_id=f.id AND clip.kind='video'
+		GROUP BY f.id ORDER BY title COLLATE NOCASE`)
 		if e != nil {
 			fail(w, e)
 			return
@@ -198,7 +207,8 @@ func (s *catalog) handler(token string) http.Handler {
 		for rows.Next() {
 			var t track
 			var names, labels []byte
-			if e = rows.Scan(&t.ID, &t.Name, &t.Title, &t.Album, &t.Size, &t.Edited, &names, &t.TagsEdited, &labels); e != nil {
+			if e = rows.Scan(&t.ID, &t.Name, &t.Title, &t.Album, &t.Size, &t.Edited, &names, &t.TagsEdited, &labels,
+				&t.CoverHash, &t.CoverSize, &t.VideoHash, &t.VideoSize); e != nil {
 				fail(w, e)
 				return
 			}
@@ -211,6 +221,12 @@ func (s *catalog) handler(token string) http.Handler {
 				fail(w, e)
 				return
 			}
+			if t.CoverSize > 0 && !s.hasAttachment(t.ID, "cover", t.CoverSize) {
+				t.CoverHash, t.CoverSize = "", 0
+			}
+			if t.VideoSize > 0 && !s.hasAttachment(t.ID, "video", t.VideoSize) {
+				t.VideoHash, t.VideoSize = "", 0
+			}
 			list = append(list, t)
 		}
 		if e = rows.Err(); e != nil {
@@ -218,6 +234,7 @@ func (s *catalog) handler(token string) http.Handler {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("X-MusicBox-Attachments", "1")
 		json.NewEncoder(w).Encode(list)
 	})
 	m.HandleFunc("GET /tracks/{id}", func(w http.ResponseWriter, r *http.Request) {
@@ -234,6 +251,23 @@ func (s *catalog) handler(token string) http.Handler {
 		http.ServeFile(w, r, p)
 	})
 	m.HandleFunc("PUT /tracks/{id}", s.upload)
+	for _, kind := range []string{"cover", "video"} {
+		m.HandleFunc("GET /tracks/{id}/"+kind, func(w http.ResponseWriter, r *http.Request) {
+			id := r.PathValue("id")
+			var size int64
+			err := s.db.QueryRow(`SELECT size FROM attachments WHERE track_id=? AND kind=?
+				AND EXISTS (SELECT 1 FROM files WHERE id=?)`, id, kind, id).Scan(&size)
+			if err != nil || !s.hasAttachment(id, kind, size) {
+				http.NotFound(w, r)
+				return
+			}
+			w.Header().Set("Content-Type", "application/octet-stream")
+			http.ServeFile(w, r, s.attachmentPath(id, kind))
+		})
+		m.HandleFunc("PUT /tracks/{id}/"+kind, func(w http.ResponseWriter, r *http.Request) {
+			s.uploadAttachment(w, r, kind)
+		})
+	}
 	m.HandleFunc("PUT /tracks/{id}/artists", s.editLabels(artists))
 	m.HandleFunc("PUT /tracks/{id}/tags", s.editLabels(tags))
 	m.HandleFunc("PUT /playlists", s.syncPlaylists)
@@ -251,6 +285,32 @@ func (s *catalog) upload(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid file", 400)
 		return
 	}
+	s.receiveFile(w, r, id, 1<<30, func(tmp string, _ int64) {
+		var one int
+		e := s.db.QueryRow("SELECT 1 FROM files WHERE id=?", id).Scan(&one)
+		if e == nil {
+			w.WriteHeader(204)
+			return
+		}
+		if e != sql.ErrNoRows {
+			fail(w, e)
+			return
+		}
+		p := filepath.Join(s.cfg.Library, id+strings.ToLower(filepath.Ext(name)))
+		if e = os.Link(tmp, p); e != nil {
+			fail(w, e)
+			return
+		}
+		if e = s.index(p, id, name); e != nil {
+			os.Remove(p)
+			fail(w, e)
+			return
+		}
+		w.WriteHeader(201)
+	})
+}
+
+func (s *catalog) receiveFile(w http.ResponseWriter, r *http.Request, hash string, limit int64, commit func(string, int64)) {
 	f, e := os.CreateTemp(s.cfg.Library, ".incoming-")
 	if e != nil {
 		fail(w, e)
@@ -258,7 +318,7 @@ func (s *catalog) upload(w http.ResponseWriter, r *http.Request) {
 	}
 	defer os.Remove(f.Name())
 	h := sha256.New()
-	n, e := io.Copy(io.MultiWriter(f, h), http.MaxBytesReader(w, r.Body, 1<<30))
+	n, e := io.Copy(io.MultiWriter(f, h), http.MaxBytesReader(w, r.Body, limit))
 	closeErr := f.Close()
 	if e != nil {
 		http.Error(w, "upload failed", 400)
@@ -268,33 +328,13 @@ func (s *catalog) upload(w http.ResponseWriter, r *http.Request) {
 		fail(w, closeErr)
 		return
 	}
-	if n == 0 || hex.EncodeToString(h.Sum(nil)) != id {
+	if n == 0 || hex.EncodeToString(h.Sum(nil)) != hash {
 		http.Error(w, "checksum", 422)
 		return
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	var one int
-	e = s.db.QueryRow("SELECT 1 FROM files WHERE id=?", id).Scan(&one)
-	if e == nil {
-		w.WriteHeader(204)
-		return
-	}
-	if e != sql.ErrNoRows {
-		fail(w, e)
-		return
-	}
-	p := filepath.Join(s.cfg.Library, id+strings.ToLower(filepath.Ext(name)))
-	if e = os.Link(f.Name(), p); e != nil {
-		fail(w, e)
-		return
-	}
-	if e = s.index(p, id, name); e != nil {
-		os.Remove(p)
-		fail(w, e)
-		return
-	}
-	w.WriteHeader(201)
+	commit(f.Name(), n)
 }
 func main() {
 	path := flag.String("config", "config.yaml", "YAML config")

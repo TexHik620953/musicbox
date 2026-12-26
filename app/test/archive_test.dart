@@ -2,9 +2,42 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:musicbox/archive.dart';
 import 'package:musicbox/android_services.dart';
+import 'package:musicbox/downloads.dart';
+import 'package:musicbox/peer.dart';
 import 'package:musicbox/music_source.dart';
 
 void main() {
+  test(
+    'a v1.0.0 archive still accepts audio without companion endpoints',
+    () async {
+      final dir = await Directory.systemTemp.createTemp('mb-legacy-');
+      addTearDown(() => dir.delete(recursive: true));
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      final requests = <String>[];
+      server.listen((req) async {
+        requests.add(req.uri.path);
+        await req.drain<void>();
+        if (req.uri.path == '/tracks') req.response.write('[]');
+        if (req.uri.path == '/playlists') req.response.write('{}');
+        await req.response.close();
+      });
+      final archive = Archive(dir)
+        ..server = Uri.parse('http://127.0.0.1:${server.port}');
+      addTearDown(archive.http.close);
+      final audio = await File(
+        '${dir.path}/original.mp3',
+      ).writeAsString('test');
+      final song = await archive.import(audio, 'test.mp3');
+      await archive.saveVideo(song, (file) => file.writeAsString('clip'));
+      await archive.saveCover(song, [1, 2, 3]);
+      await archive.sync();
+      expect(requests, ['/tracks', '/tracks/${song.id}', '/playlists']);
+      expect(archive.remote.values.single.attachments, isEmpty);
+      expect(archive.local.values.single.attachments, hasLength(2));
+    },
+  );
+
   test(
     'source tags preserve genres and edits, deduplicate and can be removed',
     () async {
@@ -106,6 +139,31 @@ void main() {
       expect(a.playlists, isEmpty);
       expect(b.local, isEmpty);
       await b.download(b.remote.values.single);
+      final id = b.local.keys.single;
+      final png = await File('assets/musicbox.png').readAsBytes();
+      await a.saveCover(a.local[id]!, png);
+      await uploadMissing(a);
+      await a.saveVideo(a.local[id]!, (file) => file.writeAsString('video'));
+      await a.sync();
+      await b.sync();
+      expect(b.remote[id]!.attachments.length, 2);
+      expect(b.local[id]!.attachments, isEmpty);
+      final queue = DownloadQueue(b);
+      addTearDown(queue.dispose);
+      queue.enqueue('Архив', TransferCatalog(b.remote.values));
+      await queue.idle;
+      expect(queue.batches.single.items.single.error, isNull);
+      expect(queue.batches.single.bytes, png.length + 5);
+      expect(await b.local[id]!.cover!.readAsBytes(), png);
+      expect(await b.local[id]!.video!.readAsString(), 'video');
+      final fresh = Archive(await root.createTemp('fresh'))
+        ..server = b.server
+        ..token = token;
+      addTearDown(fresh.http.close);
+      await fresh.sync();
+      await fresh.download(fresh.remote[id]!);
+      expect(await fresh.local[id]!.cover!.readAsBytes(), png);
+      expect(await fresh.local[id]!.video!.readAsString(), 'video');
       await b.addSourceTag(b.local.values.single, Service.spotify);
       await a.editTags(a.local.values.single, ['Рок', 'Новая метка']);
       await b.sync();
@@ -116,6 +174,8 @@ void main() {
       await b.toggle('В дорогу', b.local.values.single);
       final offline = Archive(b.dir);
       await offline.load();
+      expect(await offline.local[id]!.video!.readAsString(), 'video');
+      expect(await offline.local[id]!.cover!.readAsBytes(), png);
       expect(offline.local.values.single.artists, ['Alpha', 'Beta']);
       expect(
         offline.playlists['В дорогу'],

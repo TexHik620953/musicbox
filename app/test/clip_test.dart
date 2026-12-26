@@ -6,6 +6,7 @@ import 'package:musicbox/archive.dart';
 import 'package:musicbox/clip_player.dart';
 import 'package:musicbox/media_runtime.dart';
 import 'package:musicbox/music_links.dart';
+import 'package:musicbox/peer.dart';
 import 'bundle.dart';
 
 // Exercise the actual packaged yt-dlp and FFmpeg with a synthetic video.
@@ -173,6 +174,25 @@ void main() {
         await reopened.load();
         final clip = reopened.local.values.single.video!;
         expect(clip.path, song.video!.path);
+        if (dash) {
+          final phone = Archive(await root.createTemp('phone'));
+          addTearDown(phone.http.close);
+          await phone.import(song.file!, song.name);
+          final png = await File('assets/musicbox.png').readAsBytes();
+          await reopened.saveCover(reopened.local[song.id]!, png);
+          final share = await Share.start(
+            InternetAddress.loopbackIPv4,
+            reopened.local.values.toList(),
+          );
+          addTearDown(share.close);
+          final peer = Peer(share.invitation);
+          addTearDown(peer.close);
+          await peer.receive(phone, (await peer.preview()).songs, null);
+          final received = phone.local[song.id]!;
+          await _probe(received.video!, 'video');
+          expect(await digest(received.video!), await digest(clip));
+          expect(await received.cover!.readAsBytes(), png);
+        }
         final frames = await clipFrames(runtime, clip, 0).take(2).toList();
         expect(frames, hasLength(2));
         expect(frames.first.length, 512 * 288 * 4);

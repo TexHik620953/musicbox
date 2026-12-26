@@ -42,6 +42,11 @@ void main() {
         );
       }
       await a.editTags(a.local.values.first, ['Дорога', 'Рок']);
+      final png = await File('assets/musicbox.png').readAsBytes();
+      for (final song in a.local.values.toList()) {
+        await a.saveCover(song, png);
+        await a.saveVideo(song, (file) => file.writeAsString('clip'));
+      }
       final songs = a.local.values.take(2).toList();
       final share = await Share.start(
         InternetAddress.loopbackIPv4,
@@ -66,6 +71,16 @@ void main() {
       await peer.receive(b, preview.songs, preview.playlist);
       expect(b.local.length, 2);
       expect(b.local.values.first.tags, ['Дорога', 'Рок']);
+      for (final song in b.local.values) {
+        expect(await song.cover!.readAsBytes(), png);
+        expect(await song.video!.readAsString(), 'clip');
+      }
+      for (final kind in Attachment.values) {
+        await expectLater(
+          peer.attachment(a.local.values.last, kind),
+          throwsA(isA<HttpException>()),
+        );
+      }
       expect(b.playlists['Дуэты'], songs.map((s) => s.id).toSet());
       await expectLater(
         peer.receive(b, [a.local.values.last], null),

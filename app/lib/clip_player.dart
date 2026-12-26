@@ -414,6 +414,8 @@ Stream<Uint8List> clipFrames(
     'file',
     '-ss',
     (startMs / 1000).toStringAsFixed(3),
+    '-f',
+    'matroska',
     '-i',
     file.path,
     '-an',

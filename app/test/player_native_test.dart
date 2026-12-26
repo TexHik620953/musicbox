@@ -182,6 +182,32 @@ void main() {
           )
           .timeout(const Duration(seconds: 5));
       expect(errors, isEmpty);
+
+      // An existing LRC has the same basename as the audio. Only MusicBox
+      // should read it; the audio-only build of mpv cannot load subtitles.
+      generate('with-lyrics.m4a', 'Lyrics', 'Nova');
+      final track = await a.import(
+        File('${root.path}/with-lyrics.m4a'),
+        'with-lyrics.m4a',
+      );
+      await deck.saveLyrics(track, '[00:00.00]Начало\n[00:01.00]Припев');
+      final loaded = Completer<void>();
+      deck.addListener(() {
+        if (deck.current?.id == track.id &&
+            deck.lyrics != null &&
+            !loaded.isCompleted) {
+          loaded.complete();
+        }
+      });
+      await deck.start(track, [track]);
+      await player.stream.position
+          .firstWhere(
+            (p) => deck.current?.id == track.id && p.inMilliseconds > 200,
+          )
+          .timeout(const Duration(seconds: 5));
+      await loaded.future.timeout(const Duration(seconds: 3));
+      expect(deck.lyrics!.at(const Duration(seconds: 1)), 'Припев');
+      expect(errors, isEmpty);
     },
     skip: Platform.environment['MUSICBOX_NATIVE_TEST'] != '1',
   );

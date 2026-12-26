@@ -136,6 +136,11 @@ class Playback extends ChangeNotifier {
       try {
         MediaKit.ensureInitialized(libmpv: MediaRuntime.packaged.audioEngine);
         _player = createPlayer == null ? Player() : await createPlayer!();
+        // MusicBox parses adjacent .lrc files itself. Audio-only libmpv
+        // otherwise tries to open them as external subtitles.
+        if (player.platform case NativePlayer native) {
+          await native.setProperty('sub-auto', 'no');
+        }
         await player.setVolume(volume.level.toDouble());
         _subscriptions.addAll([
           player.stream.playlist.listen(_changed),

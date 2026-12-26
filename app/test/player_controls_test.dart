@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
@@ -5,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:musicbox/archive.dart';
+import 'package:musicbox/clip_player.dart';
 import 'package:musicbox/design.dart';
 import 'package:musicbox/desktop_frame.dart';
 import 'package:musicbox/playback.dart';
@@ -42,6 +44,69 @@ class _Deck extends Playback {
 }
 
 void main() {
+  testWidgets(
+    'video uses the music clock, restarts on seek and stops while hidden',
+    (tester) async {
+      final engine = _Engine()..duration(const Duration(seconds: 20));
+      final deck = _Deck(engine);
+      addTearDown(deck.dispose);
+      addTearDown(engine.dispose);
+      final starts = <int>[];
+      int stops = 0;
+      final clip = ClipPlayer(
+        File('test.video.mkv'),
+        deck.player,
+        deck.toggle,
+        docked: true,
+        frameSource: (file, time) {
+          starts.add(time);
+          return StreamController<Uint8List>(
+            onCancel: () {
+              stops++;
+            },
+          ).stream;
+        },
+      );
+      Widget app(bool visible) => MaterialApp(
+        home: Scaffold(
+          body: Center(
+            child: SizedBox(
+              width: 300,
+              height: 185,
+              child: TickerMode(enabled: visible, child: clip),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpWidget(app(true));
+      await tester.pump();
+      expect(starts, [0]);
+      await tester.tap(find.byTooltip('Воспроизвести'));
+      await tester.pump();
+      expect(engine.state.playing, isTrue);
+      await tester.tap(find.byTooltip('Приостановить'));
+      await tester.pump();
+      expect(engine.state.playing, isFalse);
+      await tester.tap(find.byType(LinearProgressIndicator));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(engine.seeks.single.inMilliseconds, closeTo(10000, 1));
+      expect(starts.last, engine.seeks.single.inMilliseconds);
+      await tester.tap(find.byTooltip('Скрыть видео'));
+      await tester.pump();
+      expect(stops, starts.length);
+      await tester.tap(find.text('Показать видео'));
+      await tester.pump();
+      expect(stops + 1, starts.length);
+      await tester.pumpWidget(app(false));
+      expect(stops, starts.length);
+      await tester.pumpWidget(app(true));
+      expect(stops + 1, starts.length);
+      await tester.pumpWidget(const SizedBox.shrink());
+      expect(stops, starts.length);
+    },
+  );
+
   testWidgets('desktop playback keys work in the library and expanded player', (
     tester,
   ) async {

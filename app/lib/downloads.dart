@@ -38,6 +38,7 @@ class DownloadItem {
   String? error;
   String? lyricsStatus;
   String? coverStatus;
+  String? videoStatus;
   YouTubeBrowser _browser = YouTubeBrowser.none;
   String? usedBrowser;
   bool needsVerification = false;

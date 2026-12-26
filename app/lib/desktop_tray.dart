@@ -29,8 +29,9 @@ class DesktopTray with WindowListener {
     : _backend = backend ?? (Platform.isWindows ? WindowsTray() : LinuxTray());
   final TrayBackend _backend;
   final available = ValueNotifier(false);
+  final hidden = ValueNotifier(false);
   late final Future<bool> Function() _prepareExit;
-  bool _closed = false, _exiting = false, _hidden = false;
+  bool _closed = false, _exiting = false;
 
   Future<void> start(Future<bool> Function() prepareExit) async {
     _prepareExit = prepareExit;
@@ -51,17 +52,17 @@ class DesktopTray with WindowListener {
     } catch (_) {
       if (!_closed) available.value = false;
     }
-    if (!_closed && !available.value && _hidden) await _show();
+    if (!_closed && !available.value && hidden.value) await _show();
   }
 
   Future<void> closeWindow() async {
-    if (_closed || _exiting || _hidden) return;
+    if (_closed || _exiting || hidden.value) return;
     if (!available.value) return windowManager.close();
-    _hidden = true;
+    hidden.value = true;
     try {
       await windowManager.hide();
     } on PlatformException {
-      _hidden = false;
+      if (!_closed) hidden.value = false;
       await windowManager.minimize();
     }
   }
@@ -73,7 +74,7 @@ class DesktopTray with WindowListener {
   }
 
   Future<void> _show() async {
-    _hidden = false;
+    hidden.value = false;
     await windowManager.show();
     await windowManager.focus();
   }
@@ -100,6 +101,7 @@ class DesktopTray with WindowListener {
     _closed = true;
     windowManager.removeListener(this);
     available.dispose();
+    hidden.dispose();
     try {
       await _backend.close().timeout(const Duration(seconds: 1));
     } catch (_) {

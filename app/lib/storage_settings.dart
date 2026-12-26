@@ -303,6 +303,8 @@ class _StorageSettingsState extends State<StorageSettings> {
                 if (data == null) return const LinearProgressIndicator();
                 final items = [
                   ('Аудио', data.audio, mint),
+                  if (data.video > 0)
+                    ('Видео', data.video, const Color(0xff67b9ff)),
                   ('Обложки', data.artwork, lilac),
                   ('Тексты и данные', data.other, const Color(0xffffbe76)),
                 ];

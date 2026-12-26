@@ -10,6 +10,7 @@ class ImportEntry {
   final String? filename;
   final bool forceAudio;
   final bool downloadLyrics;
+  final bool keepVideo;
   final bool coverOnly;
   final String executable;
   final AudioDownload Function() createDownload;
@@ -23,6 +24,7 @@ class ImportEntry {
     this.filename,
     this.forceAudio = false,
     this.downloadLyrics = false,
+    this.keepVideo = true,
     this.coverOnly = false,
     this.executable = 'yt-dlp',
     this.createDownload = AudioDownload.new,
@@ -248,7 +250,9 @@ extension ImportQueue on DownloadQueue {
         }
         continue;
       }
-      final task = request.createDownload()..browser = browser;
+      final task = request.createDownload()
+        ..browser = browser
+        ..keepVideo = request.keepVideo && link.service == Service.youtube;
       _disconnect = task.cancel;
       var selected = track;
       item.source = source.tag;
@@ -302,6 +306,14 @@ extension ImportQueue on DownloadQueue {
           executable: request.executable,
         );
         item.received = saved.size ?? item.received;
+        if (task.keepVideo) {
+          item.videoStatus = saved.video == null
+              ? 'Видео недоступно · сохранено аудио'
+              : 'С видео';
+          if (saved.video != null) {
+            item.received += (await saved.video!.stat()).size;
+          }
+        }
         return (saved, selected);
       } on FormatException catch (e) {
         _check(item);

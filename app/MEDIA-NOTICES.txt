@@ -13,6 +13,9 @@ See FFmpeg-LICENSE.txt. MusicBox invokes the unmodified programs separately.
 Desktop audio-only libmpv: https://github.com/alexmercerind/libmpv-build/tree/v0.0.6
 media_kit and Android audio: https://github.com/media-kit/media-kit
 Android download components (GPL-3.0): https://github.com/yausername/youtubedl-android
+Android video playback: Flutter video_player (BSD-3-Clause)
+https://github.com/flutter/packages/tree/main/packages/video_player
+AndroidX Media3 ExoPlayer (Apache-2.0): https://github.com/androidx/media
 
 QuickJS-ng v0.19.0: https://github.com/quickjs-ng/quickjs/tree/v0.19.0
 The MIT License (MIT)

@@ -20,6 +20,20 @@ class MediaRuntime {
   String get tools => p.join(root.path, 'tools');
   String tool(String name) =>
       p.join(tools, '$name${Platform.isWindows ? '.exe' : ''}');
+
+  Future<Process> ffmpeg(List<String> args) async {
+    if (!Platform.isAndroid) return Process.start(tool('ffmpeg'), args);
+    final paths = await AndroidTransfer.channel.invokeMapMethod<String, String>(
+      'ffmpeg',
+    );
+    if (paths == null) throw const FormatException('FFmpeg недоступен');
+    return Process.start(
+      paths['binary']!,
+      args,
+      environment: {'LD_LIBRARY_PATH': paths['libraries']!},
+    );
+  }
+
   Future<Process> start(
     String executable,
     List<String> arguments, {
@@ -56,20 +70,23 @@ class AndroidTransfer {
   Future<String> run(
     Uri source, {
     Directory? folder,
+    String? videoFormat,
     void Function(String)? onProgress,
   }) => _execute(
     folder == null ? 'playlist' : 'audio',
     source.toString(),
     folder,
     onProgress,
+    videoFormat: videoFormat,
   );
 
   Future<String> _execute(
     String method,
     String source,
     Directory? folder,
-    void Function(String)? onProgress,
-  ) async {
+    void Function(String)? onProgress, {
+    String? videoFormat,
+  }) async {
     final timeout = Timer(
       folder == null
           ? const Duration(seconds: 60)
@@ -88,6 +105,7 @@ class AndroidTransfer {
             'source': source,
             'id': id,
             'folder': folder?.path,
+            'videoFormat': ?videoFormat,
           }) ??
           '';
     } on PlatformException catch (e) {

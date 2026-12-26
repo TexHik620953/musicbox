@@ -66,11 +66,13 @@ final _audio = RegExp(
   caseSensitive: false,
 );
 final _metadata = RegExp(r'^[0-9a-f]{64}\.(json|lrc)$');
+final _video = RegExp(r'^[0-9a-f]{64}\.video\.mkv$');
 bool _managed(String name) =>
     name == 'playlists.json' ||
     name == 'auto-lyrics.enabled' ||
     name == Archive.sourceMarker ||
     _audio.hasMatch(name) ||
+    _video.hasMatch(name) ||
     _metadata.hasMatch(name) ||
     (name.endsWith('.cover') && _audio.hasMatch(p.withoutExtension(name)));
 
@@ -90,23 +92,37 @@ Future<Map<String, FileStat>> _inventory(Directory dir) async {
 }
 
 class StorageUsage {
-  final int audio, artwork, other;
+  final int audio, artwork, other, video;
   final int? free;
-  int get total => audio + artwork + other;
-  const StorageUsage(this.audio, this.artwork, this.other, this.free);
+  int get total => audio + artwork + other + video;
+  const StorageUsage(
+    this.audio,
+    this.artwork,
+    this.other,
+    this.free, {
+    this.video = 0,
+  });
 
   static Future<StorageUsage> read(Directory dir) async {
-    int audio = 0, artwork = 0, other = 0;
+    int audio = 0, artwork = 0, other = 0, video = 0;
     for (final entry in (await _inventory(dir)).entries) {
       if (_audio.hasMatch(entry.key)) {
         audio += entry.value.size;
+      } else if (_video.hasMatch(entry.key)) {
+        video += entry.value.size;
       } else if (entry.key.endsWith('.cover')) {
         artwork += entry.value.size;
       } else {
         other += entry.value.size;
       }
     }
-    return StorageUsage(audio, artwork, other, await freeBytes(dir));
+    return StorageUsage(
+      audio,
+      artwork,
+      other,
+      await freeBytes(dir),
+      video: video,
+    );
   }
 }
 

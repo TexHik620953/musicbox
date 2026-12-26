@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:media_kit/media_kit.dart';
 import 'archive.dart';
+import 'clip_player.dart';
 import 'design.dart';
 import 'lyrics.dart';
 import 'lyric_search.dart';
@@ -1008,23 +1009,57 @@ class _LyricsContent extends StatelessWidget {
   Widget build(BuildContext context) => Column(
     children: [
       Expanded(
-        child: deck.lyrics == null
-            ? const Center(
-                child: Padding(
-                  padding: EdgeInsets.symmetric(horizontal: 22),
-                  child: Text(
-                    'Найдите текст в LRCLIB или выберите файл LRC',
-                    style: TextStyle(color: muted, height: 1.5),
-                    textAlign: TextAlign.center,
+        child: LayoutBuilder(
+          builder: (_, constraints) {
+            final video = deck.current?.video;
+            final height = constraints.maxHeight;
+            final showClip = video != null && height >= 96;
+            return Column(
+              children: [
+                if (!showClip || deck.lyrics != null || height >= 200)
+                  Expanded(
+                    child: deck.lyrics == null
+                        ? const Center(
+                            child: SingleChildScrollView(
+                              padding: EdgeInsets.symmetric(horizontal: 22),
+                              child: Text(
+                                'Найдите текст в LRCLIB или выберите файл LRC',
+                                style: TextStyle(color: muted, height: 1.5),
+                                textAlign: TextAlign.center,
+                              ),
+                            ),
+                          )
+                        : _Lines(
+                            deck,
+                            key: ValueKey(deck.lyrics),
+                            docked: docked,
+                            follow: follow,
+                          ),
                   ),
-                ),
-              )
-            : _Lines(
-                deck,
-                key: ValueKey(deck.lyrics),
-                docked: docked,
-                follow: follow,
-              ),
+                if (showClip)
+                  ConstrainedBox(
+                    constraints: BoxConstraints(
+                      maxHeight:
+                          (height *
+                                  (deck.lyrics != null
+                                      ? .46
+                                      : height >= 200
+                                      ? .65
+                                      : 1))
+                              .clamp(0, 240),
+                    ),
+                    child: ClipPlayer(
+                      video,
+                      deck.player,
+                      deck.toggle,
+                      key: ValueKey(video.path),
+                      docked: docked,
+                    ),
+                  ),
+              ],
+            );
+          },
+        ),
       ),
       if (docked) const Divider(height: 1),
       Padding(

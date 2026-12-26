@@ -301,10 +301,18 @@ class MissingDownloader extends FormatException {
 
 class AudioDownload {
   YouTubeBrowser browser = YouTubeBrowser.none;
+  bool keepVideo = true;
+  // Explicit selection is needed because -x alone requests audio-only formats.
+  static const videoFormat =
+      'bv[height<=720][vcodec^=avc1]+ba/bv[height<=720]+ba/b[height<=?720]/ba';
+  final MediaRuntime runtime;
   final Directory? logDirectory;
-  AudioDownload({this.logDirectory});
+  AudioDownload({this.logDirectory, MediaRuntime? runtime})
+    : runtime = runtime ?? MediaRuntime.packaged;
   Process? _process;
   AndroidTransfer? _android;
+  int _completedBytes = 0, _streamBytes = 0;
+  String? _format;
   bool _cancelled = false;
   void Function(int received, int? total)? onProgress;
   void Function()? onSaving;
@@ -343,27 +351,42 @@ class AudioDownload {
         ? await getTemporaryDirectory()
         : Directory.systemTemp;
     final dir = await base.createTemp('musicbox-audio-');
+    final video = keepVideo && link.service == Service.youtube;
+    _format = null;
+    _completedBytes = _streamBytes = 0;
     try {
       if (Platform.isAndroid) {
         _android = AndroidTransfer();
         if (!_cancelled) {
-          await _android!.run(source, folder: dir, onProgress: _readProgress);
+          await _android!.run(
+            source,
+            folder: dir,
+            videoFormat: video ? videoFormat : null,
+            onProgress: _readProgress,
+          );
         }
       } else {
-        final proc = await MediaRuntime.packaged.start(executable, [
+        final proc = await runtime.start(executable, [
           '--ignore-config',
           if (source.host == 'www.youtube.com') ...browser.options,
           '--no-playlist',
           '--newline',
           '--progress',
           '--progress-template',
-          'download:MB:%(progress.downloaded_bytes)s:%(progress.total_bytes)s:%(progress.total_bytes_estimate)s',
+          'download:MB:%(progress.downloaded_bytes)s:%(progress.total_bytes)s:%(progress.total_bytes_estimate)s:%(info.format_id)s',
           '--max-filesize',
           '1G',
           '--socket-timeout',
           '15',
           '--retries',
           '2',
+          if (video) ...[
+            '-f',
+            videoFormat,
+            '--merge-output-format',
+            'mkv',
+            '--keep-video',
+          ],
           '-x',
           '--embed-metadata',
           '-o',
@@ -447,6 +470,23 @@ class AudioDownload {
         source: link.service,
         catalogMetadata: link.needsRecording,
       );
+      if (video && song.video == null) {
+        // --keep-video can also leave separate DASH streams (track.fNNN.*).
+        // Use the complete source whose audio yt-dlp extracted for this song.
+        try {
+          for (final ext in ['mkv', 'mp4', 'webm']) {
+            final input = File('${dir.path}/track.$ext');
+            if (await input.exists()) {
+              return await archive.saveVideo(
+                song,
+                (output) => _splitVideo(input, output),
+              );
+            }
+          }
+        } on Exception {
+          // Keep playable audio when video is unavailable or the disk is full.
+        }
+      }
       return link.needsRecording
           ? archive.addSourceTag(song, track.recording!.service)
           : song;
@@ -464,13 +504,65 @@ class AudioDownload {
     }
   }
 
+  Future<void> _splitVideo(File input, File output) async {
+    final process = await runtime.ffmpeg([
+      '-nostdin',
+      '-v',
+      'error',
+      '-y',
+      '-protocol_whitelist',
+      'file',
+      '-i',
+      input.path,
+      '-map',
+      '0:V:0',
+      '-an',
+      '-c:v',
+      'copy',
+      '-map_metadata',
+      '-1',
+      '-map_chapters',
+      '-1',
+      '-f',
+      'matroska',
+      output.path,
+    ]);
+    _process = process;
+    final timer = Timer(
+      const Duration(minutes: 2),
+      () => process.kill(ProcessSignal.sigkill),
+    );
+    try {
+      await Future.wait([
+        process.stdout.drain<void>(),
+        process.stderr.drain<void>(),
+      ]);
+      if (await process.exitCode != 0 || _cancelled) {
+        throw DownloadFailure(DownloadIssue.conversion);
+      }
+    } finally {
+      timer.cancel();
+      _process = null;
+    }
+  }
+
   void _readProgress(String line) {
     if (!line.startsWith('MB:') || _cancelled) return;
     final fields = line.split(':');
-    if (fields.length != 4) return;
+    if (fields.length < 4) return;
     final bytes = int.tryParse(fields[1]);
     final size = int.tryParse(fields[2]) ?? int.tryParse(fields[3]);
-    if (bytes != null && bytes >= 0) onProgress?.call(bytes, size);
+    if (bytes == null || bytes < 0) return;
+    // A DASH download starts counting from zero again for the second stream.
+    if (fields.length >= 5 && fields[4] != _format) {
+      _completedBytes += _streamBytes;
+      _format = fields[4];
+    }
+    _streamBytes = bytes;
+    onProgress?.call(
+      _completedBytes + bytes,
+      size == null ? null : _completedBytes + size,
+    );
   }
 }
 

@@ -130,6 +130,7 @@ Future<ImportEntry?> chooseRecording(
     filename: file?.name,
     forceAudio: choice == 'reset',
     downloadLyrics: entry.downloadLyrics,
+    keepVideo: entry.keepVideo,
     link: entry.link,
     playlist: entry.playlist,
     createDownload: entry.createDownload,

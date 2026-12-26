@@ -275,6 +275,8 @@ void main() {
       expect(batch.ready, 3);
       expect(queue.archive.playlists['D'], hasLength(2));
       expect(task.downloads, [recording, video]);
+      expect(task.keepVideo, isFalse);
+      expect(batch.items.every((item) => item.videoStatus == null), isTrue);
     },
   );
 

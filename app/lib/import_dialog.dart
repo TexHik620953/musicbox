@@ -339,6 +339,7 @@ class _PreviewState extends State<ImportPreview> {
   late String name = widget.result.name ?? Archive.favorites;
   bool autoSearch = true;
   bool downloadLyrics = false;
+  bool audioOnly = false;
   bool get catalog => widget.link.needsRecording;
   bool get single =>
       tracks.length == 1 && !catalog && tracks.first.videoId == null;
@@ -405,6 +406,7 @@ class _PreviewState extends State<ImportPreview> {
             match: force ? null : matches[i],
             forceAudio: force || choices[i]?.forceAudio == true,
             downloadLyrics: downloadLyrics,
+            keepVideo: !audioOnly,
             file: force ? null : choices[i]?.file,
             filename: choices[i]?.filename,
             createDownload: widget.createDownload,
@@ -485,6 +487,19 @@ class _PreviewState extends State<ImportPreview> {
                         const SizedBox(height: 10),
                         if (widget.result.notice != null)
                           Text(widget.result.notice!),
+                        if (service == Service.youtube)
+                          SwitchListTile(
+                            contentPadding: EdgeInsets.zero,
+                            title: const Text('Только аудио'),
+                            subtitle: Text(
+                              audioOnly
+                                  ? 'Сохранить музыку без видео, чтобы сэкономить место.'
+                                  : 'Для новых загрузок клип до 720p сохраняется отдельно и показывается под текстом песни.',
+                            ),
+                            value: audioOnly,
+                            onChanged: (value) =>
+                                setState(() => audioOnly = value),
+                          ),
                         if (catalog && missing.isNotEmpty)
                           SwitchListTile(
                             contentPadding: EdgeInsets.zero,
@@ -509,11 +524,13 @@ class _PreviewState extends State<ImportPreview> {
                                 setState(() => downloadLyrics = v ?? false),
                           ),
                         Text(
-                          'Нажмите на трек для выбора записи или файла. Загружайте только разрешённое аудио.',
+                          'Нажмите на трек для выбора записи или файла. Загружайте только разрешённые материалы.',
                           style: theme.textTheme.bodySmall,
                         ),
                         if (archive.server != null)
-                          const Text('Новые файлы и плейлист попадут в архив.'),
+                          const Text(
+                            'Новые аудиофайлы и плейлист попадут в архив.',
+                          ),
                         Wrap(
                           alignment: WrapAlignment.spaceBetween,
                           children: [
@@ -564,7 +581,11 @@ class _PreviewState extends State<ImportPreview> {
                                 onPressed: name.trim().isEmpty
                                     ? null
                                     : () => save(force: true),
-                                child: const Text('Скачать аудио'),
+                                child: Text(
+                                  service == Service.youtube && !audioOnly
+                                      ? 'Скачать с видео'
+                                      : 'Скачать аудио',
+                                ),
                               ),
                           ],
                         ),

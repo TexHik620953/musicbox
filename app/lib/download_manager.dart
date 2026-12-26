@@ -474,6 +474,7 @@ class _DownloadManagerState extends State<DownloadManager> {
             'Пауза'
           else
             item.state.label,
+          if (item.videoStatus != null) item.videoStatus!,
           if (item.coverStatus != null) item.coverStatus!,
           if (item.lyricsStatus != null) item.lyricsStatus!,
           if (receiving && (item.received > 0 || item.total != null))

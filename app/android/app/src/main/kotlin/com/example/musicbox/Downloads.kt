@@ -18,6 +18,17 @@ class Downloads(private val context: Context, messenger: BinaryMessenger) {
 
     init {
         channel.setMethodCallHandler { call, result ->
+            // FFmpeg.init has already unpacked the libraries for the download.
+            if (call.method == "ffmpeg") {
+                val packages = File(context.noBackupFilesDir, "${YoutubeDL.baseName}/packages")
+                result.success(mapOf(
+                    "binary" to File(context.applicationInfo.nativeLibraryDir, "libffmpeg.so").path,
+                    "libraries" to listOf("python", "ffmpeg").joinToString(":") {
+                        File(packages, "$it/usr/lib").path
+                    }
+                ))
+                return@setMethodCallHandler
+            }
             val id = call.argument<String>("id") ?: return@setMethodCallHandler result.error("id", null, null)
             if (call.method == "cancel") {
                 jobs[id]?.interrupt()
@@ -49,8 +60,12 @@ class Downloads(private val context: Context, messenger: BinaryMessenger) {
                             require(Regex("""https://(www\.youtube\.com/watch\?v=[\w-]{11}|soundcloud\.com/[\w-]+/[\w-]+)""").matches(source))
                             val dir = File(requireNotNull(folder)).canonicalFile
                             require(dir.parentFile == context.cacheDir.canonicalFile && dir.name.startsWith("musicbox-audio-"))
+                            call.argument<String>("videoFormat")?.let { format ->
+                                require(source.startsWith("https://www.youtube.com/") && format.startsWith("bv["))
+                                request.addCommands(listOf("-f", format, "--merge-output-format", "mkv", "--keep-video"))
+                            }
                             request.addCommands(listOf("--no-playlist", "--newline", "--progress", "--progress-template",
-                                "download:MB:%(progress.downloaded_bytes)s:%(progress.total_bytes)s:%(progress.total_bytes_estimate)s",
+                                "download:MB:%(progress.downloaded_bytes)s:%(progress.total_bytes)s:%(progress.total_bytes_estimate)s:%(info.format_id)s",
                                 "--max-filesize", "1G",
                                 "-x", "--embed-metadata", "-o", File(dir, "track.%(ext)s").path))
                         }

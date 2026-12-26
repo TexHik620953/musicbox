@@ -280,6 +280,14 @@ exit 1
         ),
       );
       expect(find.text('Скачать · 4'), findsOneWidget);
+      expect(
+        tester
+            .widget<SwitchListTile>(
+              find.widgetWithText(SwitchListTile, 'Только аудио'),
+            )
+            .value,
+        isFalse,
+      );
       expect(find.text('Догрузить обложки · 8'), findsOneWidget);
       expect(find.textContaining('Уже в плейлисте'), findsWidgets);
       await tester.enterText(find.byType(TextField), 'New');
@@ -506,6 +514,10 @@ case "$last" in
     echo '{"id":"OxHEErnkvIM","title":"Duplicate"}'
     ;;
   'https://www.youtube.com/watch?v=2TOW_R44k8Y'|'https://www.youtube.com/watch?v=OxHEErnkvIM')
+    case " $* " in
+      *" --keep-video "*) ;;
+      *) exit 2 ;;
+    esac
     echo "$last" > track.mp3 ;;
   *) exit 1 ;;
 esac
@@ -579,6 +591,8 @@ esac
       await tester.tap(find.text('Проверить'));
       await tester.pumpAndSettle();
       expect(find.text('Скачать · 3'), findsOneWidget);
+      await tester.tap(find.text('Только аудио'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('Снять все'));
       await tester.pumpAndSettle();
       expect(find.text('Скачать · 0'), findsOneWidget);
@@ -595,6 +609,10 @@ esac
       await tester.pump();
       expect(queue.active, isTrue);
       expect(queue.batches.single.items.length, 2);
+      expect(
+        queue.batches.single.items.every((item) => !item.entry!.keepVideo),
+        isTrue,
+      );
       archive.pending.complete();
       await tester.pumpAndSettle();
       expect(archive.playlists['wh40k']!.toList(), ['2' * 64]);

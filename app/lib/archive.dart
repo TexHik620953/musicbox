@@ -44,7 +44,7 @@ class Song {
   final List<String> tags;
   final bool tagsEdited;
   String get artist => artists.join(' • ');
-  final File? file, cover;
+  final File? file, cover, video;
   final int? size;
   Song(
     this.id,
@@ -58,6 +58,7 @@ class Song {
     this.tags = const [],
     this.tagsEdited = false,
     this.size,
+    this.video,
   ]);
   factory Song.parse(Map m, [File? file]) {
     final String id = m['ID'], name = m['Name'];
@@ -82,6 +83,9 @@ class Song {
       tagNames(List<String>.from(m['Tags'] ?? const [])),
       m['TagsEdited'] == true,
       m['Size'] is int && m['Size'] >= 0 ? m['Size'] : null,
+      file != null && m['Video'] == true
+          ? File('${file.parent.path}/$id.video.mkv')
+          : null,
     );
   }
   Map<String, dynamic> toJson() => {
@@ -94,6 +98,7 @@ class Song {
     'Tags': tags,
     'TagsEdited': tagsEdited,
     'Cover': cover != null,
+    if (video != null) 'Video': true,
     'Album': album,
     'Size': ?size,
   };
@@ -414,6 +419,10 @@ class Archive {
         final stat = await path.stat();
         if (stat.type == FileSystemEntityType.file) {
           m['Size'] = stat.size;
+          if (m['Video'] == true &&
+              !await File('${dir.path}/${song.id}.video.mkv').exists()) {
+            m.remove('Video');
+          }
           for (final kind in LabelKind.values) {
             if (m[kind.pending] == true) {
               _pending.add((song.id, kind));
@@ -581,6 +590,39 @@ class Archive {
       return local[song.id] = updated;
     } finally {
       if (await tmp.exists()) await tmp.delete();
+    }
+  }
+
+  // Video is a local companion to the original audio. A failed conversion
+  // must not remove the song or change its content ID.
+  Future<Song> saveVideo(Song song, Future<void> Function(File) write) async {
+    final video = File('${dir.path}/${song.id}.video.mkv');
+    if (song.video != null || await video.exists()) return song;
+    final temp = File('${video.path}.part');
+    try {
+      await write(temp);
+      if (await temp.length() == 0) return song;
+      final current = local[song.id];
+      if (current == null ||
+          current.file?.path != song.file?.path ||
+          current.video != null ||
+          video.existsSync()) {
+        return current ?? song;
+      }
+      temp.renameSync(video.path);
+      final updated = Song.parse({
+        ...current.toJson(),
+        'Video': true,
+      }, current.file);
+      try {
+        await _writeLocalSong(updated);
+      } on FileSystemException {
+        await video.delete();
+        rethrow;
+      }
+      return local[song.id] = updated;
+    } finally {
+      if (await temp.exists()) await temp.delete();
     }
   }
 

@@ -156,7 +156,14 @@ class _DesktopFrameState extends State<DesktopFrame> with WindowListener {
                   media.size.height - DesktopFrame.height,
                 ),
               ),
-              child: widget.child,
+              child: widget.tray == null
+                  ? widget.child
+                  : ValueListenableBuilder(
+                      valueListenable: widget.tray!.hidden,
+                      child: widget.child,
+                      builder: (_, hidden, child) =>
+                          TickerMode(enabled: !hidden, child: child!),
+                    ),
             ),
           ),
         ],

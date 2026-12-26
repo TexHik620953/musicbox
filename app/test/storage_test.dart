@@ -50,8 +50,12 @@ void main() {
       final other = await File(
         p.join(source.path, 'memo.txt'),
       ).writeAsString('keep');
+      final original = await archive.saveVideo(archive.local[id]!, (tmp) async {
+        await tmp.writeAsString('video');
+      });
       final usage = await storage.usage(source);
       expect(usage.audio, 4);
+      expect(usage.video, 5);
       expect(usage.artwork, 3);
       expect(usage.other, greaterThan(8));
       final previous = await storage.move(archive, target, progress: progress);
@@ -60,6 +64,7 @@ void main() {
       final song = archive.local[id]!;
       expect(song.file!.parent.path, saved.path);
       expect(await song.cover!.readAsString(), 'abc');
+      expect(await song.video!.readAsString(), 'video');
       expect(
         await File(p.join(saved.path, '$id.lrc')).readAsString(),
         '[00:01]A',
@@ -76,6 +81,7 @@ void main() {
       expect(await audio.exists(), isTrue);
       await previous.removeVerifiedFiles();
       expect(await audio.exists(), isFalse);
+      expect(await original.video!.exists(), isFalse);
       expect(await other.readAsString(), 'keep');
       expect(await song.file!.readAsString(), 'demo');
       await archive.toggle('Дорога', song);
@@ -84,6 +90,34 @@ void main() {
         await File(p.join(source.path, 'playlists.json')).exists(),
         isFalse,
       );
+    },
+  );
+
+  test(
+    'failed conversion and missing clip leave the original song playable',
+    () async {
+      final song = archive.local[id]!;
+      await expectLater(
+        archive.saveVideo(song, (temp) async {
+          await temp.writeAsString('partial');
+          throw const FormatException('broken clip');
+        }),
+        throwsFormatException,
+      );
+      expect(
+        source.listSync().where((file) => file.path.endsWith('.part')),
+        isEmpty,
+      );
+      expect(archive.local[id]!.video, isNull);
+      final saved = await archive.saveVideo(song, (temp) async {
+        await temp.writeAsString('clip');
+      });
+      await saved.video!.delete();
+      final reopened = Archive(source);
+      addTearDown(reopened.http.close);
+      await reopened.load();
+      expect(reopened.local[id]!.video, isNull);
+      expect(await digest(reopened.local[id]!.file!), id);
     },
   );
 
